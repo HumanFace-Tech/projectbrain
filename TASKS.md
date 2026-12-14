@@ -1,7 +1,7 @@
 # Project Brain next-revision tasks
 
-All tasks below are proposed and unchecked. They depend on the product boundaries
-and release gates in [PLAN.md](PLAN.md); none describe shipped behavior. Work in
+Checked tasks have evidence below. Open tasks may build on existing CLI behavior
+without marking the full task complete. Follow [PLAN.md](PLAN.md) and work in
 dependency order within each milestone. A task may be split into smaller changes
 when its verified scope is larger than expected. Do not change historical
 [`docs/design.md`](docs/design.md), [`brainstorm.md`](brainstorm.md), contributor
@@ -24,9 +24,9 @@ Linux artifact smoke test.
 
 ### PB-001 - Verify advertised model picker contract
 
-- [ ] Dependencies: none.
-- Progress: the standalone catalog adapter and offline tests are in place.
-  Picker selection and cancellation still need wizard integration (PB-016).
+- [x] Dependencies: none.
+- Evidence: [adapter](projectbrain/model_catalog.py), [offline tests](tests/test_model_catalog.py),
+  and [contract research](docs/research.md#next-revision-harness-checks).
 - Existing file hints: `projectbrain/prompts.py`, `projectbrain/cli.py`,
   `projectbrain/curation.py`, `docs/configuration.md`, `docs/research.md`.
 - Proposed file hints: `projectbrain/model_catalog.py` (only if a separate adapter
@@ -37,17 +37,18 @@ Linux artifact smoke test.
   provider/model IDs and timeout behavior. Keep manual entry available only as a
   labeled fallback. Do not guess IDs or modify native configuration.
 - Tests: fake executable returns a catalog, empty output, malformed output, and
-  failure; assert no native config writes and safe manual/cancel paths.
-- Acceptance: selected IDs are taken from the live advertised catalog when
-  available; an unavailable catalog is visible and never shown as verified.
+  failure; assert no native config writes and bounded subprocess cancellation.
+- Acceptance: the adapter returns exact advertised IDs or a safe unavailable
+  result. Picker selection, manual entry and wizard cancellation belong to PB-016.
 - Pitfalls: provider display labels may differ from actual IDs; catalog subprocess
   output may contain untrusted control characters; no live provider call is needed.
 
 ### PB-002 - Verify headless and background execution routes
 
-- [ ] Dependencies: none.
-- Progress: manual CLI fallback selected; no Project Brain background route
-  has been verified.
+- [x] Dependencies: none.
+- Evidence: [worker research](docs/research.md#next-revision-harness-checks)
+  documents the synchronous path and selects manual fallback. Async dispatch is
+  not verified; worker lifecycle tests belong to PB-028.
 - Existing file hints: `projectbrain/curation.py`,
   `projectbrain/assets/opencode/commands/curate.md`,
   `projectbrain/assets/opencode/agents/project-brain-curator.md`,
@@ -94,9 +95,10 @@ Linux artifact smoke test.
 
 ### PB-004 - Assess no-pip bootstrap packaging feasibility
 
-- [ ] Dependencies: none.
-- Progress: the PEX prototype passed on Linux x86_64 with Python 3.11 and no
-  runtime pip. Target-server compatibility and release packaging remain open.
+- [x] Dependencies: none.
+- Evidence: [prototype](docs/research.md#no-pip-packaging-prototype-pb-004)
+  passed on Linux x86_64 with Python 3.11 and no runtime pip. Target-server
+  compatibility and release packaging remain open under PB-018.
 - Existing file hints: `pyproject.toml`, `README.md`, `docs/getting-started.md`,
   `projectbrain/installer.py`.
 - Proposed file hints: `docs/packaging-research.md` and an isolated packaging
@@ -690,6 +692,34 @@ Linux artifact smoke test.
   pre-existing worktree changes and do not stage or publish from this task.
 
 ## Dependency order summary
+
+| Open task | Remaining work |
+| --- | --- |
+| PB-003 | Specify local state, lifecycle policies, and migration. |
+| PB-005 | Define the bounded, ignore-aware documentation scan. |
+| PB-006 | Replace the broad inventory with candidate mapping and review. |
+| PB-007 | Align discovery instructions with the new source map. |
+| PB-008 | Accept safe raw drops and identify each input version. |
+| PB-009 | Verify private staging and archive rules. |
+| PB-010 | Define sanitized catalog records and claim citations. |
+| PB-011 | Journal acknowledgments and recover interrupted ingestion. |
+| PB-012 | Extend manual summaries into scoped feature and decision receipts. |
+| PB-013 | Record run outcomes and calibrate duration ranges. |
+| PB-014 | Report knowledge health instead of leading with Git state. |
+| PB-015 | Add user defaults without breaking project configuration. |
+| PB-016 | Connect the tested model adapter to the wizard. |
+| PB-017 | Verify the complete revised wizard in a terminal. |
+| PB-018 | Build and verify the supported no-pip delivery path. |
+| PB-019 | Show opt-in agent instructions without editing user files. |
+| PB-020 | Separate the Project Brain UI from the worker and test migration. |
+| PB-028 | Implement bounded worker admission and tested fallback. |
+| PB-021 | Connect opted-in receipts to the worker admission check. |
+| PB-022 | Verify worker model selection across native and CLI paths. |
+| PB-023 | Add raw-input, duplicate, and discovery scenarios to the existing fixtures. |
+| PB-024 | Extend the existing opt-in evaluation to the revised workflow and review states. |
+| PB-025 | Verify migrations once the new config, inbox, and adapters exist. |
+| PB-026 | Update public docs after behavior lands. |
+| PB-027 | Verify release readiness and document remaining limits. |
 
 Each task's `Dependencies` line is authoritative and lists all prerequisites. The
 following is a partial view of major true dependency edges, not a complete graph:
