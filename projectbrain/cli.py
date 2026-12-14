@@ -82,6 +82,10 @@ def parser() -> argparse.ArgumentParser:
     note = commands.add_parser("capture")
     note.add_argument("summary", nargs="?", help="explicit approved summary, never a scraped transcript")
     note.add_argument("--summary", dest="summary_option")
+    note.add_argument("--kind", help="receipt kind, for example feature or decision (default: outcome)")
+    note.add_argument("--rationale", help="optional known rationale")
+    note.add_argument("--status", help="optional claim status, for example draft, unverified or conflicting")
+    note.add_argument("--provenance", help="optional known actor, evidence, commit or PR reference")
     note.add_argument("--source", action="append", default=[])
     for command_parser in commands.choices.values():
         command_parser.add_argument("--root", type=Path, default=argparse.SUPPRESS,
@@ -245,7 +249,11 @@ def execute(args: argparse.Namespace) -> int:
         summary = args.summary_option if args.summary_option is not None else args.summary
         if summary is None:
             raise ProjectBrainError("capture needs an explicit summary")
-        print(literal_text(capture(root, summary, args.source).relative_to(root)))
+        print(literal_text(capture(
+            root, summary, args.source,
+            kind=args.kind, rationale=args.rationale,
+            status=args.status, provenance=args.provenance,
+        ).relative_to(root)))
     elif args.command == "lint":
         issues = validate(root)
         print(LIMITS)

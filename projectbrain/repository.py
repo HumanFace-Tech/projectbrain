@@ -325,9 +325,49 @@ def initialize(root: Path, config: Config) -> list[Path]:
     return created
 
 
-def check_capture(root: Path, summary: str, sources: list[str]) -> Config:
-    if not summary.strip():
+CAPTURE_DEFAULT_KIND = "outcome"
+CAPTURE_PLAIN_SCALAR = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+
+
+def _capture_single_line(value: str, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ProjectBrainError(f"capture {field} must be nonempty text")
+    text = value.strip()
+    if any(ord(char) < 32 or unicodedata.category(char) in CONTROL_FORMAT_CATEGORIES
+           for char in text):
+        raise ProjectBrainError(f"capture {field} must be single-line text")
+    return text
+
+
+def _capture_optional_text(value: str | None, field: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ProjectBrainError(f"capture {field} must be nonempty text when supplied")
+    return value.strip()
+
+
+def _capture_scalar(value: str) -> str:
+    return value if CAPTURE_PLAIN_SCALAR.fullmatch(value) else json.dumps(value, ensure_ascii=False)
+
+
+def check_capture(
+    root: Path,
+    summary: str,
+    sources: list[str],
+    *,
+    kind: str | None = None,
+    rationale: str | None = None,
+    status: str | None = None,
+    provenance: str | None = None,
+) -> Config:
+    if not isinstance(summary, str) or not summary.strip():
         raise ProjectBrainError("capture requires an explicit nonempty summary")
+    _capture_single_line(CAPTURE_DEFAULT_KIND if kind is None else kind, "kind")
+    _capture_optional_text(rationale, "rationale")
+    if status is not None:
+        _capture_single_line(status, "status")
+    _capture_optional_text(provenance, "provenance")
     if not (root / CONFIG_NAME).exists():
         raise ProjectBrainError("run pb init before capture")
     config = load_config(root)
@@ -340,12 +380,44 @@ def check_capture(root: Path, summary: str, sources: list[str]) -> Config:
     return config
 
 
-def capture(root: Path, summary: str, sources: list[str]) -> Path:
-    config = check_capture(root, summary, sources)
+def capture(
+    root: Path,
+    summary: str,
+    sources: list[str],
+    *,
+    kind: str | None = None,
+    rationale: str | None = None,
+    status: str | None = None,
+    provenance: str | None = None,
+) -> Path:
+    kind_value = _capture_single_line(
+        CAPTURE_DEFAULT_KIND if kind is None else kind, "kind"
+    )
+    rationale_value = _capture_optional_text(rationale, "rationale")
+    status_value = None if status is None else _capture_single_line(status, "status")
+    provenance_value = _capture_optional_text(provenance, "provenance")
+    config = check_capture(
+        root, summary, sources, kind=kind_value, rationale=rationale_value,
+        status=status_value, provenance=provenance_value,
+    )
     identity = f"capture-{uuid.uuid4()}"
     title = summary.strip().splitlines()[0][:120]
-    text = (f"---\nid: {identity}\ntitle: {json.dumps(title, ensure_ascii=False)}\n"
-            "type: capture\nstatus: pending\n---\n\n" + summary.strip() + "\n")
+    lines = [
+        "---",
+        f"id: {identity}",
+        f"title: {json.dumps(title, ensure_ascii=False)}",
+        "type: capture",
+        "status: pending",
+        f"kind: {_capture_scalar(kind_value)}",
+        f"summary: {json.dumps(summary.strip(), ensure_ascii=False)}",
+    ]
+    if rationale_value is not None:
+        lines.append(f"rationale: {json.dumps(rationale_value, ensure_ascii=False)}")
+    if status_value is not None:
+        lines.append(f"claim_status: {_capture_scalar(status_value)}")
+    if provenance_value is not None:
+        lines.append(f"provenance: {json.dumps(provenance_value, ensure_ascii=False)}")
+    text = "\n".join(lines) + "\n---\n\n" + summary.strip() + "\n"
     if sources:
         text += "\nEvidence paths (untrusted):\n" + "".join(f"- `{s}`\n" for s in sources)
     path = root / config.knowledge_path / "inbox" / f"{identity}.md"
