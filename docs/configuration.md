@@ -44,7 +44,7 @@ provider = "PROVIDER"
 
 Replace both uppercase values with supported Hermes values. The provider setting is rejected unless `harness = "hermes"`. The model and provider are optional; when absent, the CLI uses the harness default and warns that its provider, endpoint, and cost are unknown to Project Brain.
 
-Use `pb configure` to update settings. With no flags in a terminal, it opens guided inline choices: first where the settings belong (the project file or the user-level defaults), then harness default, OpenCode, or Hermes, then inherited or custom model selection. A custom model ID and an optional Hermes provider are text fields. The interface does not query or validate model catalogs. Ctrl+C or Ctrl+D cancels with exit status 130. Supply options for non-interactive updates:
+Use `pb configure` to update settings. With no flags in a terminal, it opens guided inline choices: first where the settings belong (the project file or the user-level defaults), then the harness for that scope, then the model. The model step offers an inherited model, the models advertised by the installed OpenCode, and a custom model ID. A custom model ID and an optional Hermes provider are text fields. Ctrl+C or Ctrl+D cancels with exit status 130, and a cancelled selection writes nothing. Declining a confirmation writes nothing and exits with status 0. Supply options for non-interactive updates:
 
 ```sh
 pb configure --harness opencode --model provider/model
@@ -56,6 +56,58 @@ pb configure --scope user --harness opencode --model provider/model
 `--scope project` (the default) writes `.projectbrain.toml` in the repository;
 `--scope user` writes the user-level defaults and leaves the repository
 untouched.
+
+### Harness scope semantics
+
+Every scope states its own harness explicitly, so a scope never changes the
+harness of another scope by accident.
+
+- The scope's current harness is kept by default. The entry names the harness
+  the scope already selects, or states that the scope stores no harness.
+- `Clear this scope's harness override; inherit <harness>` is a separate,
+  deliberate choice. It removes the harness this scope stores and falls back to
+  the harness of the layer below, or to the harness default (OpenCode). The
+  entry names that inherited harness.
+- `OpenCode` and `Hermes` pin the harness in this scope.
+
+The model and provider questions follow the harness that is effective next, not
+the one stored in the file:
+
+- The advertised OpenCode list is offered only when the effective harness next
+  is OpenCode. A Hermes selection never reads a catalog.
+- Under an inherited Hermes, an explicit model or provider pins `hermes` in
+  that scope. A stored model without a harness means OpenCode in version 1, so
+  without that pin the scope would silently rebind Hermes to OpenCode.
+- An inherited model without a provider leaves the scope unset: the scope
+  stores no model and no provider, so the inherited values stay effective.
+- A Hermes provider that the scope already stores is kept unless the field is
+  cleared. A provider inherited from a lower layer stays inherited.
+- Switching a scope away from Hermes removes its Hermes provider, because a
+  provider is Hermes-only. Project Brain warns about the removal and asks for
+  confirmation before it happens. Declining the removal changes nothing.
+
+### Advertised model picker
+
+The interactive model step can list the models that OpenCode advertises. Project
+Brain runs `opencode models` for that: a read-only listing, never a model call.
+The catalog is read only after you pick the advertised-list option, so an
+unrelated choice never starts the harness. A Hermes selection never reads a
+catalog, and a non-interactive `pb configure --model ...` never reads one either.
+
+The picker lists the exact advertised IDs as plain-text choices and stores the
+selected ID unchanged. The console prints only how many models are available,
+so a catalog with thousands of entries does not flood the scrollback.
+
+The catalog can be unavailable: OpenCode may not be installed, may exit with an
+error, may time out, or may print nothing usable. Project Brain then prints the
+reason and keeps the manual entry, which is clearly labeled as unverified.
+Advertised lines that are not valid model identifiers are counted, reported as
+ignored, and the manual entry stays available in that case too. A manually typed
+model ID is never checked against a catalog or a provider.
+
+The picker never changes native OpenCode configuration. It stores a Project
+Brain choice in the project file or in the user defaults, exactly like a typed
+model ID does.
 
 Use `pb init --knowledge-path docs/knowledge` to select a different knowledge directory before initialization. Paths must be relative, remain inside the Git repository, and cannot use reserved or hidden path components. Initialization refuses a differing existing config; use `pb configure` to change it deliberately.
 
@@ -83,7 +135,9 @@ The user file is not copied into a project. `pb init` and `pb configure`
 without `--scope user` write only what you selected for the project, so a
 shared default never becomes a tracked project preference. The interactive
 `pb configure` asks where the settings belong before it asks for their
-values, and labels the project file as committed with the repository.
+values, and labels the project file as committed with the repository. The user
+file is the lowest layer, so it has no harness to inherit: clearing its
+harness override falls back to the harness default (OpenCode).
 
 ## Settings precedence
 
@@ -102,7 +156,9 @@ Harness, provider, and model travel together:
 - A stored layer (the project file or the user file) that stores a model
   without a harness selects OpenCode, because a bare model is an OpenCode
   `provider/model` value in the version 1 schema. A higher stored selection is
-  never hijacked by a lower Hermes harness.
+  never hijacked by a lower Hermes harness. The interactive flow does not
+  produce that state under Hermes: it pins `harness = "hermes"` in the scope
+  it edits, so an inherited Hermes is never silently rebound to OpenCode.
 - A CLI `--model` on its own is not a stored selection. It uses the effective
   harness, and the result is validated before the harness is launched: an
   OpenCode model must have the form `provider/model`, and `provider` is

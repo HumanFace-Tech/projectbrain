@@ -401,7 +401,9 @@ Linux artifact smoke test.
 
 ### PB-016 - Integrate advertised model picker into CLI and wizard
 
-- [ ] Dependencies: PB-001, PB-015.
+- [x] Dependencies: PB-001, PB-015.
+- Evidence: [picker](projectbrain/prompts.py), [prompt tests](tests/test_prompts.py),
+  and [usage](docs/configuration.md#advertised-model-picker).
 - Existing file hints: `projectbrain/prompts.py` (`settings`),
   `projectbrain/cli.py` (`configure`), `projectbrain/curation.py` (argv),
   `docs/configuration.md`.
@@ -710,7 +712,6 @@ Linux artifact smoke test.
 | PB-012 | Extend manual summaries into scoped feature and decision receipts. |
 | PB-013 | Record run outcomes and calibrate duration ranges. |
 | PB-014 | Report knowledge health instead of leading with Git state. |
-| PB-016 | Connect the tested model adapter to the wizard. |
 | PB-017 | Verify the complete revised wizard in a terminal. |
 | PB-018 | Build and verify the supported no-pip delivery path. |
 | PB-019 | Show opt-in agent instructions without editing user files. |

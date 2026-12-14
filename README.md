@@ -71,7 +71,7 @@ pb configure --harness opencode --model provider/model
 pb curate initial
 ```
 
-For OpenCode, configure the exact provider/model identifier from `opencode models`. The interactive configuration menu can select the harness and whether to inherit its active model or enter a custom model ID. It does not fetch or validate model choices. Replace `provider/model` with the exact identifier when using the CLI flag.
+For OpenCode, configure the exact provider/model identifier from `opencode models`. The interactive configuration menu can keep or clear the harness of the scope it edits, and can inherit the active model, list the models the installed OpenCode advertises, or take a custom model ID. Listing the advertised models runs `opencode models` once, after you ask for it; it is a read-only listing, not a model call, and it is offered only when OpenCode is the effective harness. A typed model ID is never verified. Replace `provider/model` with the exact identifier when using the CLI flag.
 
 The last command prints a preview and does not write a manifest or other curation file. Review the repository's current diff and choose a trusted endpoint/model in the harness before an expensive first curation. After consent and lock acquisition, execution creates a mode-0600 temporary JSON input manifest at the repository root. It launches the harness with a bounded prompt that refers to the manifest and bundled workflow, then removes the manifest on exit or error. Then run:
 

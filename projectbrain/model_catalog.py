@@ -29,7 +29,6 @@ __all__ = [
     "MAX_MODEL_ID_LENGTH",
     "MAX_OUTPUT_BYTES",
     "MODEL_ID_PATTERN",
-    "ModelCatalog",
     "REASONS",
     "REASON_AVAILABLE",
     "REASON_CANCELLED",
@@ -40,6 +39,7 @@ __all__ = [
     "REASON_MISSING",
     "REASON_TIMEOUT",
     "REASON_TOO_LARGE",
+    "ModelCatalog",
     "advertised_models",
     "is_valid_model_id",
 ]
@@ -178,7 +178,7 @@ def _parse_models(text: str, max_models: int) -> tuple[tuple[str, ...], int, boo
     seen: set[str] = set()
     filtered = 0
     for raw_line in text.split("\n"):
-        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+        line = raw_line.removesuffix("\r")
         if not line:
             continue
         if not is_valid_model_id(line):

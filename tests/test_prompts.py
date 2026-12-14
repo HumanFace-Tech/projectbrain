@@ -4,8 +4,11 @@ import asyncio
 import builtins
 import contextlib
 import io
+import json
 import os
 import re
+import stat
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -20,7 +23,17 @@ from test_projectbrain import ProjectCase
 from projectbrain import prompts
 from projectbrain.cli import main, prompt_module
 from projectbrain.errors import ProjectBrainError
+from projectbrain.global_config import (
+    UserDefaults,
+    load_user_defaults,
+    save_user_defaults,
+)
 from projectbrain.installer import apply_install, install_plan, profile_path
+from projectbrain.model_catalog import (
+    REASON_AVAILABLE,
+    REASON_MISSING,
+    ModelCatalog,
+)
 from projectbrain.repository import CONFIG_NAME, Config, check_config, load_config
 
 
@@ -160,6 +173,12 @@ class PromptFlowTests(ProjectCase):
         self.text = self.start_prompt("text")
         self.confirm = self.start_prompt("confirm")
         self.confirm.return_value.unsafe_ask.return_value = False
+        # These flows never choose the advertised picker, so no catalog read
+        # may reach a real OpenCode installation.
+        catalog = patch("projectbrain.prompts.advertised_models",
+                        side_effect=AssertionError("unexpected catalog read"))
+        catalog.start()
+        self.addCleanup(catalog.stop)
 
     def start_prompt(self, name):
         patcher = patch(f"questionary.{name}")
@@ -345,13 +364,15 @@ class PromptFlowTests(ProjectCase):
         def accept():
             self.assertEqual((self.root / CONFIG_NAME).read_bytes(), before)
             self.assertIn("Hermes provider will be cleared", self.output.getvalue())
-            self.assertIn("provider/model", self.output.getvalue())
             return True
 
         self.confirm.return_value.unsafe_ask.side_effect = accept
         prompts.configure(self.root)
         self.assertEqual(load_config(self.root), Config(harness="opencode", model="provider/model"))
-        self.assertEqual(self.select.call_args_list[1].kwargs["default"], "hermes")
+        self.assertIn("provider/model", self.output.getvalue())
+        harness = self.select.call_args_list[1]
+        self.assertEqual(harness.kwargs["default"], "keep")
+        self.assertIn("Keep hermes for this scope", harness.kwargs["choices"][0].title)
 
     def test_configure_declined_or_cancelled_preserves_bytes(self) -> None:
         self.init(Config(harness="hermes", model="local", provider="local-api"))
@@ -385,11 +406,13 @@ class PromptFlowTests(ProjectCase):
 
     def test_default_harness_and_inherited_model_remain_unset(self) -> None:
         self.init()
-        self.select.return_value.unsafe_ask.side_effect = ["project", "default", "inherit"]
+        self.select.return_value.unsafe_ask.side_effect = ["project", "keep", "inherit"]
         self.confirm.return_value.unsafe_ask.return_value = True
         prompts.configure(self.root)
         self.assertEqual(load_config(self.root), Config())
-        self.assertEqual(self.select.call_args_list[1].kwargs["default"], "default")
+        harness = self.select.call_args_list[1]
+        self.assertEqual(harness.kwargs["default"], "keep")
+        self.assertIn("No harness override in this scope", harness.kwargs["choices"][0].title)
         self.assertIn("provider, cost and endpoint unknown", self.output.getvalue())
 
     def test_menu_init_can_choose_project_and_knowledge_path(self) -> None:
@@ -409,7 +432,7 @@ class PromptFlowTests(ProjectCase):
 
     def test_init_declined_creates_nothing(self) -> None:
         self.text.return_value.unsafe_ask.return_value = "notes"
-        self.select.return_value.unsafe_ask.side_effect = ["default", "inherit"]
+        self.select.return_value.unsafe_ask.side_effect = ["keep", "inherit"]
         prompts.init(self.root)
         self.assertFalse((self.root / CONFIG_NAME).exists())
         self.assertFalse((self.root / "notes").exists())
@@ -535,3 +558,311 @@ class PromptFlowTests(ProjectCase):
         self.assertEqual(code, 1)
         self.assertNotIn("\x1b", output)
         self.assertIn("bad <b>path</b>\\u001b[2J\\u202e", output)
+
+
+class AdvertisedModelPickerTests(ProjectCase):
+    """The advertised picker runs against fake catalogs and a fake executable."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.output = io.StringIO()
+        self.redirect = contextlib.redirect_stdout(self.output)
+        self.redirect.__enter__()
+        self.addCleanup(self.redirect.__exit__, None, None, None)
+        self.select = self.start_prompt("select")
+        self.text = self.start_prompt("text")
+        self.confirm = self.start_prompt("confirm")
+        self.confirm.return_value.unsafe_ask.return_value = True
+
+    def start_prompt(self, name):
+        patcher = patch(f"questionary.{name}")
+        result = patcher.start()
+        self.addCleanup(patcher.stop)
+        return result
+
+    def fake_catalog(self, models=(), *, reason=REASON_AVAILABLE, filtered=0) -> ModelCatalog:
+        return ModelCatalog(bool(models), tuple(models), reason, status=0, filtered=filtered)
+
+    def model_menu(self) -> list:
+        return self.select.call_args_list[2].kwargs["choices"]
+
+    def test_advertised_model_is_selected_exactly_and_saved(self) -> None:
+        self.init()
+        catalog = self.fake_catalog(("anthropic/claude-sonnet-4-5", "openai/gpt-4o"))
+        with patch("projectbrain.prompts.advertised_models", return_value=catalog) as read:
+            self.select.return_value.unsafe_ask.side_effect = [
+                "project", "opencode", "advertised", "anthropic/claude-sonnet-4-5",
+            ]
+            self.assertEqual(prompts.configure(self.root), 0)
+        read.assert_called_once_with()
+        self.assertEqual(load_config(self.root),
+                         Config(harness="opencode", model="anthropic/claude-sonnet-4-5"))
+        self.assertIn("anthropic/claude-sonnet-4-5", self.output.getvalue())
+        self.assertIn("Advertised OpenCode models: 2 available.", self.output.getvalue())
+
+    def test_catalog_is_not_read_before_the_advertised_action_is_chosen(self) -> None:
+        self.init()
+        with patch("projectbrain.prompts.advertised_models") as read:
+            self.select.return_value.unsafe_ask.side_effect = ["project", "opencode", "inherit"]
+            self.assertEqual(prompts.configure(self.root), 0)
+        read.assert_not_called()
+        self.assertEqual(load_config(self.root), Config(harness="opencode"))
+        self.assertEqual([choice.value for choice in self.model_menu()],
+                         ["inherit", "advertised", "custom"])
+
+    def test_hermes_never_offers_or_reads_the_catalog(self) -> None:
+        self.init()
+        with patch("projectbrain.prompts.advertised_models") as read:
+            self.select.return_value.unsafe_ask.side_effect = ["project", "hermes", "custom"]
+            self.text.return_value.unsafe_ask.side_effect = ["local-model", ""]
+            self.assertEqual(prompts.configure(self.root), 0)
+        read.assert_not_called()
+        self.assertEqual([choice.value for choice in self.model_menu()], ["inherit", "custom"])
+        self.assertEqual(load_config(self.root), Config(harness="hermes", model="local-model"))
+
+    def test_inherited_hermes_never_offers_opencode_models(self) -> None:
+        self.init()
+        user_path = self.root / "fake-home" / ".config" / "projectbrain" / "config.toml"
+        save_user_defaults(user_path, UserDefaults(harness="hermes"))
+        with patch("projectbrain.prompts.advertised_models") as read:
+            self.select.return_value.unsafe_ask.side_effect = ["project", "keep", "custom"]
+            self.text.return_value.unsafe_ask.side_effect = ["local-model", ""]
+            self.assertEqual(prompts.configure(self.root, user_path=user_path), 0)
+        read.assert_not_called()
+        self.assertEqual([choice.value for choice in self.model_menu()], ["inherit", "custom"])
+        self.assertEqual(load_config(self.root), Config(harness="hermes", model="local-model"))
+
+    def test_unavailable_catalog_keeps_manual_entry_and_names_the_reason(self) -> None:
+        self.init()
+        catalog = self.fake_catalog(reason=REASON_MISSING)
+        with patch("projectbrain.prompts.advertised_models", return_value=catalog):
+            self.select.return_value.unsafe_ask.side_effect = ["project", "opencode", "advertised"]
+            self.text.return_value.unsafe_ask.return_value = "provider/model"
+            self.assertEqual(prompts.configure(self.root), 0)
+        self.assertEqual(load_config(self.root), Config(harness="opencode", model="provider/model"))
+        self.assertIn("Advertised OpenCode models are unavailable", self.output.getvalue())
+        self.assertIn(REASON_MISSING, self.output.getvalue())
+        self.assertIn("cannot verify", self.output.getvalue())
+        self.assertIn("not verified", self.output.getvalue())
+
+    def test_filtered_catalog_reports_ignored_lines_and_keeps_manual_choice(self) -> None:
+        self.init()
+        catalog = self.fake_catalog(("provider/model",), filtered=3)
+        with patch("projectbrain.prompts.advertised_models", return_value=catalog):
+            self.select.return_value.unsafe_ask.side_effect = [
+                "project", "opencode", "advertised", "provider/model",
+            ]
+            self.assertEqual(prompts.configure(self.root), 0)
+        self.assertEqual(load_config(self.root), Config(harness="opencode", model="provider/model"))
+        self.assertIn("3 advertised line(s) were not valid model IDs and were ignored.",
+                      self.output.getvalue())
+        advertised = self.select.call_args_list[3].kwargs["choices"]
+        self.assertEqual([choice.value for choice in advertised], ["provider/model", "manual-entry"])
+        manual = next(choice for choice in advertised if choice.value == "manual-entry")
+        self.assertIn("not verified", manual.title)
+
+    def test_manual_choice_is_labeled_unverified(self) -> None:
+        self.init()
+        with patch("projectbrain.prompts.advertised_models"):
+            self.select.return_value.unsafe_ask.side_effect = ["project", "opencode", "custom"]
+            self.text.return_value.unsafe_ask.return_value = "provider/model"
+            self.assertEqual(prompts.configure(self.root), 0)
+        custom = next(choice for choice in self.model_menu() if choice.value == "custom")
+        self.assertIn("not verified", custom.title)
+
+    def test_cancelled_advertised_picker_writes_nothing(self) -> None:
+        self.init()
+        before = (self.root / CONFIG_NAME).read_bytes()
+        catalog = self.fake_catalog(("provider/model",))
+        with patch("projectbrain.prompts.advertised_models", return_value=catalog):
+            self.select.return_value.unsafe_ask.side_effect = [
+                "project", "opencode", "advertised", None,
+            ]
+            with self.assertRaises(KeyboardInterrupt):
+                prompts.configure(self.root)
+        self.confirm.assert_not_called()
+        self.assertEqual((self.root / CONFIG_NAME).read_bytes(), before)
+
+    def test_fake_executable_supplies_the_advertised_ids(self) -> None:
+        self.init()
+        bin_directory = self.base / "bin"
+        bin_directory.mkdir()
+        record = self.base / "record.json"
+        executable = bin_directory / "opencode"
+        executable.write_text(
+            f"#!{sys.executable}\n"
+            "import json, pathlib, sys\n"
+            f"pathlib.Path({str(record)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            "sys.stdout.write('fake/provider-model\\nother/model\\n')\n",
+            encoding="utf-8",
+        )
+        executable.chmod(executable.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        with patch.dict(os.environ, {"PATH": str(bin_directory)}):
+            self.select.return_value.unsafe_ask.side_effect = [
+                "project", "opencode", "advertised", "fake/provider-model",
+            ]
+            self.assertEqual(prompts.configure(self.root), 0)
+        self.assertEqual(load_config(self.root),
+                         Config(harness="opencode", model="fake/provider-model"))
+        self.assertEqual(json.loads(record.read_text()), ["models"])
+
+    def test_noninteractive_configure_never_reads_the_catalog(self) -> None:
+        self.init()
+        with patch("projectbrain.prompts.advertised_models") as read:
+            code, _ = self.cli("configure", "--harness", "opencode", "--model", "provider/model")
+        self.assertEqual(code, 0)
+        read.assert_not_called()
+        self.assertEqual(load_config(self.root),
+                         Config(harness="opencode", model="provider/model"))
+
+    def test_selected_model_reaches_the_cli_subprocess_exactly(self) -> None:
+        self.init()
+        catalog = self.fake_catalog(("openrouter/Anthropic/claude-3.5-sonnet",))
+        with patch("projectbrain.prompts.advertised_models", return_value=catalog):
+            self.select.return_value.unsafe_ask.side_effect = [
+                "project", "opencode", "advertised", "openrouter/Anthropic/claude-3.5-sonnet",
+            ]
+            self.assertEqual(prompts.configure(self.root), 0)
+        code, output = self.cli("curate", "initial")
+        self.assertEqual(code, 0)
+        self.assertIn(
+            f"Preview: opencode run --dir {self.root} --model openrouter/Anthropic/claude-3.5-sonnet",
+            output,
+        )
+
+    def test_user_scope_stores_the_advertised_model_outside_the_repository(self) -> None:
+        self.init()
+        before = (self.root / CONFIG_NAME).read_bytes()
+        path = self.base / "user-config.toml"
+        catalog = self.fake_catalog(("provider/model",))
+        with patch("projectbrain.prompts.advertised_models", return_value=catalog):
+            self.select.return_value.unsafe_ask.side_effect = [
+                "user", "opencode", "advertised", "provider/model",
+            ]
+            self.assertEqual(prompts.configure(self.root, user_path=path), 0)
+        self.assertEqual(path.read_text(),
+                         'version = 1\nharness = "opencode"\nmodel = "provider/model"\n')
+        self.assertEqual((self.root / CONFIG_NAME).read_bytes(), before)
+
+    def test_cancelled_setup_creates_no_files(self) -> None:
+        self.text.return_value.unsafe_ask.return_value = "knowledge"
+        self.select.return_value.unsafe_ask.side_effect = ["keep", None]
+        with self.assertRaises(KeyboardInterrupt):
+            prompts.init(self.root)
+        self.assertFalse((self.root / CONFIG_NAME).exists())
+        self.assertFalse((self.root / "knowledge").exists())
+
+    def test_project_hermes_is_not_rebound_when_a_model_is_chosen(self) -> None:
+        self.init(Config(harness="hermes", model="local-model", provider="local-api"))
+        with patch("projectbrain.prompts.advertised_models") as read:
+            self.select.return_value.unsafe_ask.side_effect = ["project", "keep", "custom"]
+            self.text.return_value.unsafe_ask.side_effect = ["other-model", "other-api"]
+            self.confirm.return_value.unsafe_ask.return_value = True
+            self.assertEqual(prompts.configure(self.root), 0)
+        read.assert_not_called()
+        self.assertEqual([choice.value for choice in self.model_menu()], ["inherit", "custom"])
+        self.assertEqual(load_config(self.root),
+                         Config(harness="hermes", model="other-model", provider="other-api"))
+
+    def test_user_scope_hermes_is_not_rebound_when_a_model_is_chosen(self) -> None:
+        path = self.base / "user-config.toml"
+        save_user_defaults(path, UserDefaults(harness="hermes", model="local-model",
+                                               provider="local-api"))
+        with patch("projectbrain.prompts.advertised_models") as read:
+            self.select.return_value.unsafe_ask.side_effect = ["user", "keep", "custom"]
+            self.text.return_value.unsafe_ask.side_effect = ["other-model", "other-api"]
+            self.confirm.return_value.unsafe_ask.return_value = True
+            self.assertEqual(prompts.configure(
+                self.root, user_defaults=load_user_defaults(path), user_path=path), 0)
+        read.assert_not_called()
+        self.assertEqual(load_user_defaults(path),
+                         UserDefaults(harness="hermes", model="other-model", provider="other-api"))
+
+    def test_inherited_hermes_with_an_inherited_model_leaves_the_scope_unset(self) -> None:
+        self.init()
+        user_path = self.base / "user" / "config.toml"
+        save_user_defaults(user_path, UserDefaults(harness="hermes", model="user-model",
+                                                   provider="user-api"))
+        self.select.return_value.unsafe_ask.side_effect = ["project", "keep", "inherit"]
+        self.text.return_value.unsafe_ask.return_value = ""
+        self.confirm.return_value.unsafe_ask.return_value = True
+        self.assertEqual(prompts.configure(self.root, user_path=user_path), 0)
+        self.assertEqual(load_config(self.root), Config())
+        self.assertEqual(load_user_defaults(user_path).model, "user-model")
+
+    def test_clearing_the_harness_override_names_the_inherited_harness(self) -> None:
+        self.init(Config(harness="opencode", model="provider/model"))
+        user_path = self.base / "user" / "config.toml"
+        save_user_defaults(user_path, UserDefaults(harness="hermes"))
+        self.select.return_value.unsafe_ask.side_effect = ["project", "clear", "inherit"]
+        self.text.return_value.unsafe_ask.return_value = ""
+        self.confirm.return_value.unsafe_ask.return_value = True
+        self.assertEqual(prompts.configure(self.root, user_path=user_path), 0)
+        choices = self.select.call_args_list[1].kwargs["choices"]
+        clear = next(choice for choice in choices if choice.value == "clear")
+        self.assertIn("Clear this scope's harness override; inherit hermes", clear.title)
+        self.assertEqual(load_config(self.root), Config())
+
+    def test_declining_the_provider_removal_writes_nothing(self) -> None:
+        self.init(Config(harness="hermes", model="local", provider="local-api"))
+        before = (self.root / CONFIG_NAME).read_bytes()
+        self.select.return_value.unsafe_ask.side_effect = ["project", "opencode", "inherit"]
+        self.confirm.return_value.unsafe_ask.return_value = False
+        self.assertEqual(prompts.configure(self.root), 0)
+        self.assertIn("Hermes provider will be cleared", self.output.getvalue())
+        self.assertEqual((self.root / CONFIG_NAME).read_bytes(), before)
+
+    def test_cancelled_prompt_exits_130_and_writes_nothing(self) -> None:
+        self.init()
+        before = (self.root / CONFIG_NAME).read_bytes()
+        self.select.return_value.unsafe_ask.side_effect = ["project", "opencode", None]
+        with patch("projectbrain.cli.interactive_terminal", return_value=True):
+            code, output = self.cli("configure", "--interactive")
+        self.assertEqual(code, 130, output)
+        self.assertIn("cancelled", output)
+        self.assertEqual((self.root / CONFIG_NAME).read_bytes(), before)
+
+
+class RealCancellationTests(ProjectCase):
+    """Ctrl+C and EOF in the real prompts end the run with status 130."""
+
+    def run_configure(self, keys: list[str]) -> tuple[int, str]:
+        """Drive the real prompts, one key per question."""
+        stream = io.StringIO()
+        build_select = questionary.select
+        build_text = questionary.text
+        pending = list(keys)
+
+        with create_pipe_input() as pipe:
+            def answer(question):
+                pipe.send_text(pending.pop(0))
+                return question
+
+            def build_select_question(message, **kwargs):
+                return answer(build_select(message, input=pipe, output=DummyOutput(), **kwargs))
+
+            def build_text_question(message, **kwargs):
+                return answer(build_text(message, input=pipe, output=DummyOutput(), **kwargs))
+
+            with (patch("questionary.select", side_effect=build_select_question),
+                  patch("questionary.text", side_effect=build_text_question),
+                  patch("projectbrain.cli.interactive_terminal", return_value=True),
+                  contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream)):
+                code = main(["--root", str(self.root), "configure"])
+        return code, stream.getvalue()
+
+    def test_ctrl_c_in_the_model_picker_exits_130_and_writes_nothing(self) -> None:
+        self.init()
+        before = (self.root / CONFIG_NAME).read_bytes()
+        code, output = self.run_configure(["\r", "\x1b[B\r", "\x03"])
+        self.assertEqual(code, 130, output)
+        self.assertIn("cancelled", output)
+        self.assertEqual((self.root / CONFIG_NAME).read_bytes(), before)
+
+    def test_eof_in_the_provider_prompt_exits_130_and_writes_nothing(self) -> None:
+        self.init()
+        before = (self.root / CONFIG_NAME).read_bytes()
+        code, output = self.run_configure(["\r", "\x1b[B\x1b[B\r", "\r", "\x04"])
+        self.assertEqual(code, 130, output)
+        self.assertIn("cancelled", output)
+        self.assertEqual((self.root / CONFIG_NAME).read_bytes(), before)

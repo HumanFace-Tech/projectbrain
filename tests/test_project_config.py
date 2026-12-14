@@ -207,8 +207,10 @@ class GlobalConfigTests(ProjectCase):
                         'provider = "user-api"\n')
         self.init()
         with (patch("projectbrain.cli.interactive_terminal", return_value=True),
-              patch("questionary.select") as select, patch("questionary.confirm") as confirm):
-            select.return_value.unsafe_ask.side_effect = ["project", "default", "inherit"]
+              patch("questionary.select") as select, patch("questionary.text") as text,
+              patch("questionary.confirm") as confirm):
+            select.return_value.unsafe_ask.side_effect = ["project", "keep", "inherit"]
+            text.return_value.unsafe_ask.return_value = ""
             confirm.return_value.unsafe_ask.return_value = True
             code, output = self.cli("configure", "--interactive")
         self.assertEqual(code, 0, output)
@@ -222,8 +224,8 @@ class GlobalConfigTests(ProjectCase):
               patch("questionary.select") as select):
             select.return_value.unsafe_ask.return_value = None
             code, output = self.cli("configure", "--interactive")
-        self.assertEqual(code, 0, output)
-        self.assertIn("Cancelled.", output)
+        self.assertEqual(code, 130, output)
+        self.assertIn("cancelled", output)
         self.assertEqual((self.root / CONFIG_NAME).read_bytes(), before)
         self.assertFalse(self.user_path.exists())
 
@@ -350,7 +352,7 @@ class GlobalConfigTests(ProjectCase):
                                             'model = "isolated/model"\n', encoding="utf-8")
         with (patch("projectbrain.cli.interactive_terminal", return_value=True),
               patch("questionary.select") as select, patch("questionary.confirm") as confirm):
-            select.return_value.unsafe_ask.side_effect = ["project", "default", "inherit"]
+            select.return_value.unsafe_ask.side_effect = ["project", "keep", "inherit"]
             confirm.return_value.unsafe_ask.return_value = True
             code, output = self.cli("configure", "--interactive", "--home", str(isolated))
         self.assertEqual(code, 0, output)

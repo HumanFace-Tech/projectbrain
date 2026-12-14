@@ -32,6 +32,7 @@ from .installer import (
     profile_notice,
     summarize_install,
 )
+from .model_catalog import ModelCatalog, advertised_models
 from .repository import (
     CONFIG_NAME,
     Config,
@@ -53,6 +54,25 @@ MODE_DESCRIPTIONS = {
     "lint": "Review knowledge structure and consistency",
     "full": "Review all discovered project sources",
 }
+
+MODEL_INHERIT = "inherit"
+MODEL_ADVERTISED = "advertised"
+MODEL_CUSTOM = "custom"
+MODEL_MANUAL = "manual-entry"
+
+HARNESS_KEEP = "keep"
+HARNESS_CLEAR = "clear"
+HARNESS_OPENCODE = "opencode"
+HARNESS_HERMES = "hermes"
+DEFAULT_HARNESS = "opencode"
+
+
+class Cancelled(KeyboardInterrupt):
+    """The user left a prompt without choosing a value.
+
+    A cancellation is not a declined confirmation: the CLI reports it like
+    Ctrl+C and exits with status 130.
+    """
 
 
 def literal(value: object) -> str:
@@ -170,39 +190,215 @@ def effective_selection(config: Config, user_path: Path | None = None) -> Select
                              user_defaults.layer() if user_defaults else Layer())
 
 
-def settings(root: Path, config: Config) -> Config:
-    harness = questionary.select(
-        "Curator harness", choices=[
-            questionary.Choice("Harness default (inherited)", value="default"),
-            questionary.Choice("OpenCode", value="opencode"),
-            questionary.Choice("Hermes", value="hermes"),
-        ], default=config.harness or "default", style=style(),
-    ).unsafe_ask()
-    harness = None if harness == "default" else harness
-    model_choice = questionary.select(
-        "Model selection", choices=[
-            questionary.Choice("Inherited model (user default or harness model)", value="inherit"),
-            questionary.Choice("Custom model", value="custom"),
-        ], default="custom" if config.model else "inherit", style=style(),
-    ).unsafe_ask()
-    model = None
-    if model_choice == "custom":
-        model = ask_text(
-            "Model (provider/model for OpenCode; model name for Hermes)",
-            config.model or "",
-        ).strip()
-    provider = None
-    if harness == "hermes":
-        provider = ask_text(
-            "Hermes provider (optional; blank inherits)",
-            config.provider or "",
-        ).strip() or None
-    elif config.provider:
-        print("Hermes provider will be cleared for OpenCode.")
-    return check_config(root, replace(config, harness=harness, model=model, provider=provider))
+def lower_selection(user_path: Path | None = None) -> Selection:
+    """The selection that a scope inherits when it stores nothing.
+
+    Only the layers below the scope being edited are resolved, so the scope's
+    own values never appear in its inherited view.
+    """
+    user_defaults = load_user_defaults(user_path or global_config_path())
+    return resolve_selection(Layer(), Layer(), user_defaults.layer() if user_defaults else Layer())
 
 
-def choose_scope() -> str | None:
+def harness_label(harness: str | None) -> str:
+    """Name the harness a scope inherits, including the harness default."""
+    return harness or "the harness default (OpenCode)"
+
+
+def harness_choices(scope_harness: str | None, lower: Selection) -> list[questionary.Choice]:
+    """Build the harness choices for one scope.
+
+    The scope keeps the harness it already selects. Clearing that override is
+    a separate, explicit choice that names the harness that would be inherited.
+    """
+    choices: list[questionary.Choice] = []
+    if scope_harness:
+        choices.append(questionary.Choice(
+            f"Keep {scope_harness} for this scope", value=HARNESS_KEEP,
+            description="The harness this scope already selects",
+        ))
+    else:
+        choices.append(questionary.Choice(
+            f"No harness override in this scope (inherit {harness_label(lower.harness)})",
+            value=HARNESS_KEEP, description="This scope stores no harness",
+        ))
+    choices.append(questionary.Choice("OpenCode", value=HARNESS_OPENCODE))
+    choices.append(questionary.Choice("Hermes", value=HARNESS_HERMES))
+    if scope_harness:
+        choices.append(questionary.Choice(
+            f"Clear this scope's harness override; inherit {harness_label(lower.harness)}",
+            value=HARNESS_CLEAR, description="Remove the harness this scope selects",
+        ))
+    return choices
+
+
+def choose_harness(scope_harness: str | None, lower: Selection) -> tuple[str | None, str]:
+    """Ask which harness this scope selects.
+
+    Returns the scope's harness override and the harness that is effective
+    next: the override, the inherited one, or the harness default.
+    """
+    answer = questionary.select(
+        "Curator harness", choices=harness_choices(scope_harness, lower),
+        default=HARNESS_KEEP, style=style(),
+    ).unsafe_ask()
+    if answer is None:
+        raise Cancelled
+    if answer == HARNESS_KEEP:
+        override = scope_harness
+    elif answer == HARNESS_CLEAR:
+        override = None
+    else:
+        override = answer
+    return override, override or lower.harness or DEFAULT_HARNESS
+
+
+def model_choices(next_harness: str) -> list[questionary.Choice]:
+    """Build the model choices for the harness that is effective next.
+
+    The advertised OpenCode catalog is offered only for OpenCode, so a Hermes
+    selection never reads a catalog.
+    """
+    choices = [questionary.Choice(
+        "Inherited model (user default or harness model)", value=MODEL_INHERIT,
+        description="Use the effective model from the user defaults or the harness",
+    )]
+    if next_harness == DEFAULT_HARNESS:
+        choices.append(questionary.Choice(
+            "Advertised OpenCode models", value=MODEL_ADVERTISED,
+            description="Read the model list advertised by the installed OpenCode",
+        ))
+    choices.append(questionary.Choice(
+        "Custom model (typed by hand; not verified)", value=MODEL_CUSTOM,
+        description="Type a model ID yourself; Project Brain cannot verify it",
+    ))
+    return choices
+
+
+def advertised_model_choices(catalog: ModelCatalog) -> list[questionary.Choice]:
+    """Build the picker choices for an advertised catalog.
+
+    The manual entry stays available as a clearly labeled, unverified fallback.
+    """
+    choices = [questionary.Choice(model, value=model) for model in catalog.models]
+    choices.append(questionary.Choice(
+        "Enter a model ID by hand (not verified)", value=MODEL_MANUAL,
+        description="Project Brain cannot verify a typed model ID",
+    ))
+    return choices
+
+
+def ask_manual_model(current: str | None) -> str | None:
+    """Ask for a model ID that Project Brain cannot verify.
+
+    Returns None when no ID is given, which leaves the model inherited.
+    """
+    value = ask_text(
+        "Model ID (typed by hand; not verified against the advertised catalog)",
+        current or "",
+    ).strip()
+    if not value:
+        return None
+    print(literal(f"Model {value} was not verified against the advertised catalog."))
+    return value
+
+
+def choose_advertised_model(current: str | None) -> str | None:
+    """Pick a model from the IDs the installed OpenCode advertises.
+
+    The catalog is read here, after the user chose the advertised-list action,
+    so an unrelated choice never runs `opencode`. A missing, failed, empty, or
+    malformed catalog keeps manual entry available and reports the reason.
+    """
+    catalog = advertised_models()
+    if not catalog.available or catalog.empty:
+        print(literal(f"Advertised OpenCode models are unavailable: {catalog.reason}."))
+        print("Enter the model ID by hand; Project Brain cannot verify it.")
+        return ask_manual_model(current)
+    # The picker lists every advertised ID; the console stays compact so a
+    # long catalog does not flood the scrollback.
+    print(literal(f"Advertised OpenCode models: {len(catalog.models)} available."))
+    if catalog.filtered:
+        print(literal(f"{catalog.filtered} advertised line(s) were not valid model IDs "
+                      "and were ignored."))
+    default = current if current in catalog.models else catalog.models[0]
+    selected = questionary.select(
+        "Advertised OpenCode model", choices=advertised_model_choices(catalog),
+        default=default, style=style(),
+    ).unsafe_ask()
+    if selected is None:
+        raise Cancelled
+    if selected == MODEL_MANUAL:
+        return ask_manual_model(current)
+    return selected
+
+
+def choose_model(next_harness: str, config: Config) -> str | None:
+    """Ask which model this scope stores.
+
+    Returns None when the scope stores no model, so the inherited model stays
+    effective.
+    """
+    answer = questionary.select(
+        "Model selection", choices=model_choices(next_harness),
+        default=MODEL_CUSTOM if config.model else MODEL_INHERIT, style=style(),
+    ).unsafe_ask()
+    if answer is None:
+        raise Cancelled
+    if answer == MODEL_INHERIT:
+        return None
+    if answer == MODEL_ADVERTISED:
+        return choose_advertised_model(config.model)
+    return ask_text(
+        "Model (provider/model for OpenCode; model name for Hermes)",
+        config.model or "",
+    ).strip() or None
+
+
+def choose_provider(next_harness: str, scope_provider: str | None,
+                   inherited_provider: str | None) -> str | None:
+    """Ask for the Hermes provider that this scope stores.
+
+    A provider inherited from a lower layer stays inherited. The scope keeps
+    its own provider unless the field is cleared.
+    """
+    if next_harness != "hermes":
+        return None
+    if scope_provider:
+        print(literal(f"Hermes provider in this scope: {scope_provider}"))
+    else:
+        print(literal("Hermes provider in this scope: not set "
+                      f"(inherited: {inherited_provider or 'none'})"))
+    return ask_text(
+        "Hermes provider for this scope (optional; blank clears it)",
+        scope_provider or "",
+    ).strip() or None
+
+
+def settings(root: Path, config: Config, lower: Selection | None = None) -> Config | None:
+    """Ask for the curator settings that one scope stores.
+
+    `config` holds the values the scope already stores. `lower` holds the
+    values the scope inherits when it stores nothing. Returns None when the
+    user declines a removal that the change requires.
+    """
+    inherited = lower or Selection()
+    override, next_harness = choose_harness(config.harness, inherited)
+    if next_harness != "hermes" and config.provider:
+        print(literal(f"Warning: the Hermes provider {config.provider} is Hermes-only."))
+        print(literal("Hermes provider will be cleared for OpenCode."))
+        if not confirm("Remove the Hermes provider from this scope?"):
+            return None
+    model = choose_model(next_harness, config)
+    provider = choose_provider(next_harness, config.provider, inherited.provider)
+    if override is None and next_harness == "hermes" and (model or provider):
+        # A scope that stores a model or a provider pins its harness, so the
+        # version 1 rule cannot rebind an inherited Hermes to OpenCode.
+        override = "hermes"
+    return check_config(root, replace(config, harness=override, model=model, provider=provider))
+
+
+def choose_scope() -> str:
     scope = questionary.select(
         "Save curator settings to", choices=[
             questionary.Choice(
@@ -212,7 +408,9 @@ def choose_scope() -> str | None:
                 "User defaults — shared by your projects, not committed", value="user"),
         ], default="project", style=style(),
     ).unsafe_ask()
-    return scope if scope in {"project", "user"} else None
+    if scope not in {"project", "user"}:
+        raise Cancelled
+    return scope
 
 
 def review_settings(root: Path, config: Config, selection: Selection | None = None) -> None:
@@ -233,15 +431,15 @@ def configure(root: Path, config: Config | None = None, user_defaults: UserDefau
     section("Configure curator")
     if scope is None:
         scope = choose_scope()
-    if scope is None:
-        print("Cancelled.")
-        return 0
     if scope == "user":
         path = user_path or global_config_path()
         current = user_defaults or UserDefaults()
         chosen = settings(root, Config(version=1, knowledge_path="knowledge",
                                        harness=current.harness, model=current.model,
                                        provider=current.provider))
+        if chosen is None:
+            print("Cancelled.")
+            return 0
         summary([("Scope", "User defaults (not committed)"), ("File", path),
                  ("Harness", chosen.harness or "harness default (OpenCode)"),
                  ("Model", chosen.model or "inherited; provider, cost and endpoint unknown"),
@@ -257,7 +455,10 @@ def configure(root: Path, config: Config | None = None, user_defaults: UserDefau
         else:
             print("Cancelled.")
         return 0
-    chosen = settings(root, config or load_config(root))
+    chosen = settings(root, config or load_config(root), lower_selection(user_path))
+    if chosen is None:
+        print("Cancelled.")
+        return 0
     review_settings(root, chosen, effective_selection(chosen, user_path))
     if confirm("Save these curator settings?"):
         save_config(root, chosen)
@@ -274,7 +475,11 @@ def init(root: Path) -> int:
         print("Existing configuration preserved; initialization is idempotent.")
     else:
         knowledge = ask_text("Knowledge path (relative to project)", config.knowledge_path)
-        config = settings(root, replace(config, knowledge_path=knowledge))
+        chosen = settings(root, replace(config, knowledge_path=knowledge), lower_selection())
+        if chosen is None:
+            print("Cancelled.")
+            return 0
+        config = chosen
     planned = initialization_plan(root, config)
     review_settings(root, config, effective_selection(config))
     for path in planned:
