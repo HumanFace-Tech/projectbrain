@@ -339,7 +339,7 @@ class PromptFlowTests(ProjectCase):
     def test_configure_review_then_save_clears_provider(self) -> None:
         self.init(Config(harness="hermes", model="local", provider="local-api"))
         before = (self.root / CONFIG_NAME).read_bytes()
-        self.select.return_value.unsafe_ask.side_effect = ["opencode", "custom"]
+        self.select.return_value.unsafe_ask.side_effect = ["project", "opencode", "custom"]
         self.text.return_value.unsafe_ask.return_value = "provider/model"
 
         def accept():
@@ -351,13 +351,13 @@ class PromptFlowTests(ProjectCase):
         self.confirm.return_value.unsafe_ask.side_effect = accept
         prompts.configure(self.root)
         self.assertEqual(load_config(self.root), Config(harness="opencode", model="provider/model"))
-        self.assertEqual(self.select.call_args_list[0].kwargs["default"], "hermes")
+        self.assertEqual(self.select.call_args_list[1].kwargs["default"], "hermes")
 
     def test_configure_declined_or_cancelled_preserves_bytes(self) -> None:
         self.init(Config(harness="hermes", model="local", provider="local-api"))
         before = (self.root / CONFIG_NAME).read_bytes()
         for cancel in (False, KeyboardInterrupt, EOFError):
-            self.select.return_value.unsafe_ask.side_effect = ["opencode", "inherit"]
+            self.select.return_value.unsafe_ask.side_effect = ["project", "opencode", "inherit"]
             if cancel:
                 self.confirm.return_value.unsafe_ask.side_effect = cancel
                 with self.assertRaises(cancel):
@@ -369,7 +369,7 @@ class PromptFlowTests(ProjectCase):
     def test_custom_model_and_hermes_provider_validation_before_save(self) -> None:
         self.init()
         before = (self.root / CONFIG_NAME).read_bytes()
-        self.select.return_value.unsafe_ask.side_effect = ["opencode", "custom"]
+        self.select.return_value.unsafe_ask.side_effect = ["project", "opencode", "custom"]
         self.text.return_value.unsafe_ask.return_value = "invalid"
         with self.assertRaisesRegex(ProjectBrainError, "provider/model"):
             prompts.configure(self.root)
@@ -377,7 +377,7 @@ class PromptFlowTests(ProjectCase):
         self.assertEqual((self.root / CONFIG_NAME).read_bytes(), before)
         self.assertEqual(self.cli("configure", "--harness", "opencode", "--model", "invalid")[0], 1)
         self.assertEqual((self.root / CONFIG_NAME).read_bytes(), before)
-        self.select.return_value.unsafe_ask.side_effect = ["hermes", "custom"]
+        self.select.return_value.unsafe_ask.side_effect = ["project", "hermes", "custom"]
         self.text.return_value.unsafe_ask.side_effect = ["local-model", "local-provider"]
         self.confirm.return_value.unsafe_ask.return_value = True
         prompts.configure(self.root)
@@ -385,11 +385,11 @@ class PromptFlowTests(ProjectCase):
 
     def test_default_harness_and_inherited_model_remain_unset(self) -> None:
         self.init()
-        self.select.return_value.unsafe_ask.side_effect = ["default", "inherit"]
+        self.select.return_value.unsafe_ask.side_effect = ["project", "default", "inherit"]
         self.confirm.return_value.unsafe_ask.return_value = True
         prompts.configure(self.root)
         self.assertEqual(load_config(self.root), Config())
-        self.assertEqual(self.select.call_args_list[0].kwargs["default"], "default")
+        self.assertEqual(self.select.call_args_list[1].kwargs["default"], "default")
         self.assertIn("provider, cost and endpoint unknown", self.output.getvalue())
 
     def test_menu_init_can_choose_project_and_knowledge_path(self) -> None:

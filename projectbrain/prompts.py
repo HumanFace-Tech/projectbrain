@@ -11,6 +11,15 @@ from prompt_toolkit.formatted_text import FormattedText
 
 from .curation import MODES, curation_plan, run_curation
 from .errors import ProjectBrainError
+from .global_config import (
+    Layer,
+    Selection,
+    UserDefaults,
+    global_config_path,
+    load_user_defaults,
+    resolve_selection,
+    save_user_defaults,
+)
 from .installer import (
     HARNESS_NAMES,
     apply_install,
@@ -150,10 +159,21 @@ def install(home: Path | None = None) -> int:
     return int(refused)
 
 
+def effective_selection(config: Config, user_path: Path | None = None) -> Selection:
+    """Resolve the effective settings from the project file and user defaults.
+
+    `user_path` is the user-level file to read, so an isolated home is used
+    instead of the ambient user configuration.
+    """
+    user_defaults = load_user_defaults(user_path or global_config_path())
+    return resolve_selection(Layer(), Layer.from_config(config),
+                             user_defaults.layer() if user_defaults else Layer())
+
+
 def settings(root: Path, config: Config) -> Config:
     harness = questionary.select(
         "Curator harness", choices=[
-            questionary.Choice("Harness default (OpenCode)", value="default"),
+            questionary.Choice("Harness default (inherited)", value="default"),
             questionary.Choice("OpenCode", value="opencode"),
             questionary.Choice("Hermes", value="hermes"),
         ], default=config.harness or "default", style=style(),
@@ -161,7 +181,7 @@ def settings(root: Path, config: Config) -> Config:
     harness = None if harness == "default" else harness
     model_choice = questionary.select(
         "Model selection", choices=[
-            questionary.Choice("Inherit harness model (provider, cost and endpoint unknown)", value="inherit"),
+            questionary.Choice("Inherited model (user default or harness model)", value="inherit"),
             questionary.Choice("Custom model", value="custom"),
         ], default="custom" if config.model else "inherit", style=style(),
     ).unsafe_ask()
@@ -182,21 +202,65 @@ def settings(root: Path, config: Config) -> Config:
     return check_config(root, replace(config, harness=harness, model=model, provider=provider))
 
 
-def review_settings(root: Path, config: Config) -> None:
+def choose_scope() -> str | None:
+    scope = questionary.select(
+        "Save curator settings to", choices=[
+            questionary.Choice(
+                "Project file (.projectbrain.toml) — committed with this repository",
+                value="project"),
+            questionary.Choice(
+                "User defaults — shared by your projects, not committed", value="user"),
+        ], default="project", style=style(),
+    ).unsafe_ask()
+    return scope if scope in {"project", "user"} else None
+
+
+def review_settings(root: Path, config: Config, selection: Selection | None = None) -> None:
+    if selection is None:
+        selection = resolve_selection(Layer(), Layer.from_config(config), Layer())
     summary([
         ("Project", root), ("Knowledge", config.knowledge_path),
-        ("Harness", config.harness or "harness default (OpenCode)"),
-        ("Model", config.model or "inherited; provider, cost and endpoint unknown"),
-        ("Hermes provider", config.provider or "none / inherited for Hermes"),
+        ("Harness", f"{selection.harness or 'harness default (OpenCode)'} ({selection.harness_source})"),
+        ("Model", (f"{selection.model or 'inherited; provider, cost and endpoint unknown'}"
+                   f" ({selection.model_source})")),
+        ("Hermes provider", (f"{selection.provider or 'none / inherited for Hermes'}"
+                             f" ({selection.provider_source})")),
     ])
 
 
-def configure(root: Path, config: Config | None = None) -> int:
+def configure(root: Path, config: Config | None = None, user_defaults: UserDefaults | None = None,
+              scope: str | None = None, user_path: Path | None = None) -> int:
     section("Configure curator")
-    config = settings(root, config or load_config(root))
-    review_settings(root, config)
+    if scope is None:
+        scope = choose_scope()
+    if scope is None:
+        print("Cancelled.")
+        return 0
+    if scope == "user":
+        path = user_path or global_config_path()
+        current = user_defaults or UserDefaults()
+        chosen = settings(root, Config(version=1, knowledge_path="knowledge",
+                                       harness=current.harness, model=current.model,
+                                       provider=current.provider))
+        summary([("Scope", "User defaults (not committed)"), ("File", path),
+                 ("Harness", chosen.harness or "harness default (OpenCode)"),
+                 ("Model", chosen.model or "inherited; provider, cost and endpoint unknown"),
+                 ("Hermes provider", chosen.provider or "none / inherited for Hermes")])
+        if confirm("Save these curator settings to your user defaults?"):
+            defaults = UserDefaults.from_layer(Layer.from_config(chosen))
+            save_user_defaults(path, defaults)
+            print(f"User defaults saved to {path}. The repository was not changed.")
+            selection = effective_selection(config or load_config(root), path)
+            summary([("Effective harness", (f"{selection.harness or 'harness default (OpenCode)'} "
+                                            f"({selection.harness_source})")),
+                     ("Effective model", f"{selection.model or 'inherited'} ({selection.model_source})")])
+        else:
+            print("Cancelled.")
+        return 0
+    chosen = settings(root, config or load_config(root))
+    review_settings(root, chosen, effective_selection(chosen, user_path))
     if confirm("Save these curator settings?"):
-        save_config(root, config)
+        save_config(root, chosen)
         print("Curator settings saved.")
     else:
         print("Cancelled.")
@@ -212,7 +276,7 @@ def init(root: Path) -> int:
         knowledge = ask_text("Knowledge path (relative to project)", config.knowledge_path)
         config = settings(root, replace(config, knowledge_path=knowledge))
     planned = initialization_plan(root, config)
-    review_settings(root, config)
+    review_settings(root, config, effective_selection(config))
     for path in planned:
         print(literal(f"  {path} ({'preserve' if path.exists() else 'create'})"))
     if confirm("Initialize this project?"):
@@ -230,8 +294,11 @@ def curate(root: Path) -> int:
                                    for mode in MODES], default="inbox", style=style(),
     ).unsafe_ask()
     config = load_config(root)
+    selection = effective_selection(config)
+    config = check_config(root, replace(config, harness=selection.harness, model=selection.model,
+                                        provider=selection.provider))
     plan = curation_plan(root, mode, config)
-    review_settings(root, config)
+    review_settings(root, config, selection)
     summary([("Scope", MODE_DESCRIPTIONS[mode]), ("Input paths", len(plan.inputs))])
     if plan.no_work:
         print("No pending work; no harness launched.")
@@ -266,7 +333,7 @@ def inspect(root: Path) -> int:
     section("Inspect / status")
     facts = status(root)
     config = load_config(root)
-    review_settings(root, config)
+    review_settings(root, config, effective_selection(config))
     summary([("Working tree", "modified" if facts["dirty"] else "clean"),
              ("HEAD", facts["head"] or "no commits"),
              ("Upstream", facts["upstream"] or "none"), ("Remote", facts["remote"]),

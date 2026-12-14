@@ -12,6 +12,17 @@ from types import ModuleType
 from . import __version__
 from .curation import MODES, curation_plan, run_curation
 from .errors import ProjectBrainError
+from .global_config import (
+    Layer,
+    Selection,
+    UserDefaults,
+    check_user_defaults,
+    global_config_path,
+    load_user_defaults,
+    resolve_selection,
+    save_user_defaults,
+    user_config_text,
+)
 from .installer import (
     HARNESSES,
     apply_install,
@@ -50,12 +61,16 @@ def parser() -> argparse.ArgumentParser:
         item.add_argument("--harness", choices=HARNESSES)
         item.add_argument("--model", help="OpenCode provider/model or Hermes model")
         item.add_argument("--provider", help="Hermes provider only")
+        item.add_argument("--home", type=Path,
+                          help="isolated synthetic home for user-level defaults; ignores XDG_CONFIG_HOME")
         if command == "init":
             item.add_argument("--knowledge-path")
         elif command == "configure":
             item.add_argument("--interactive", action="store_true")
             item.add_argument("--clear-model", action="store_true")
             item.add_argument("--clear-provider", action="store_true")
+            item.add_argument("--scope", choices=("project", "user"),
+                              help="save to the project file or to the user-level defaults")
         else:
             item.add_argument("mode", choices=MODES, nargs="?", default="inbox")
             item.add_argument("--run", action="store_true", help="execute after confirmation (default is preview)")
@@ -120,6 +135,12 @@ def install_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def selection_line(selection: Selection) -> str:
+    return (f"Effective: harness={selection.harness or 'default (OpenCode)'} ({selection.harness_source}), "
+            f"model={selection.model or 'inherited'} ({selection.model_source}), "
+            f"provider={selection.provider or 'none'} ({selection.provider_source})")
+
+
 def execute(args: argparse.Namespace) -> int:
     if args.command == "install":
         return install_command(args)
@@ -133,7 +154,15 @@ def execute(args: argparse.Namespace) -> int:
         print(json.dumps(status(root), indent=2))
         return 0
     config = load_config(root)
+    selection = Selection()
     if args.command in {"init", "configure", "curate"}:
+        user_path = global_config_path(getattr(args, "home", None))
+        user_defaults = load_user_defaults(user_path)
+        user_layer = user_defaults.layer() if user_defaults else Layer()
+        cli_layer = Layer(harness=args.harness, model=args.model, provider=args.provider)
+        selection = resolve_selection(cli_layer, Layer.from_config(config), user_layer)
+        effective = check_config(root, replace(
+            config, harness=selection.harness, model=selection.model, provider=selection.provider))
         changes = {key: getattr(args, key) for key in ("harness", "model", "provider") if getattr(args, key) is not None}
         if args.command == "init" and args.knowledge_path is not None:
             changes["knowledge_path"] = args.knowledge_path
@@ -147,15 +176,30 @@ def execute(args: argparse.Namespace) -> int:
                     raise ProjectBrainError(
                         "configure needs flags or an interactive terminal on stdin and stdout"
                     )
-                return int(prompt_module().configure(root, replace(config, **changes)))
-        config = check_config(root, replace(config, **changes))
+                return int(prompt_module().configure(root, config, user_defaults, args.scope, user_path))
+            if args.scope == "user":
+                defaults = check_user_defaults(replace(user_defaults or UserDefaults(), **changes))
+                save_user_defaults(user_path, defaults)
+                selection = resolve_selection(Layer(), Layer.from_config(config), defaults.layer())
+                print(f"Saved user defaults to {user_path}. The repository was not changed.")
+                print(user_config_text(defaults), end="")
+                print(selection_line(selection))
+                return 0
+        if args.command == "curate":
+            config = effective
+        else:
+            config = check_config(root, replace(config, **changes))
+            # The saved project file now owns these values; report what it means.
+            selection = resolve_selection(Layer(), Layer.from_config(config), user_layer)
     if args.command == "init":
         created = initialize(root, config)
         print(f"Initialized/adopted {config.knowledge_path}; created {len(created)} files. Existing content preserved.")
         print("Next: pb configure --harness opencode --model provider/model; pb curate initial (preview).")
+        print(selection_line(selection))
     elif args.command == "configure":
         save_config(root, config)
         print(config_text(config), end="")
+        print(selection_line(selection))
     elif args.command == "capture":
         if args.summary is not None and args.summary_option is not None:
             raise ProjectBrainError("supply summary once")
@@ -176,6 +220,7 @@ def execute(args: argparse.Namespace) -> int:
             print("No pending work; no harness launched.")
             return 0
         print("Preview: " + shlex.join(plan.argv))
+        print(selection_line(selection))
         print("Permissions come from your harness. Use a disposable worktree/container for hard isolation. Partial edits are retained on failure.")
         if plan.inherited_model:
             print("Warning: model inherited from harness; provider, cost and endpoint are unknown to Project Brain.")

@@ -52,6 +52,10 @@ class ProjectCase(unittest.TestCase):
         self.git("init", "-q")
         self.home = self.base / "home"
         self.home.mkdir()
+        # Keep every test away from a real user-level Project Brain config.
+        self.environment = patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.base / "xdg")})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
         self.assets = self.base / "assets"
         self.write_asset("skills/project-brain/SKILL.md", "# Workflow\nRead references/curation.md.\n")
         self.write_asset("skills/project-brain/references/curation.md", "Review evidence carefully.\n")
@@ -220,7 +224,7 @@ class RepositoryTests(ProjectCase):
         with (patch("projectbrain.cli.interactive_terminal", return_value=True),
               patch("questionary.select") as select, patch("questionary.text") as text,
               patch("questionary.confirm") as confirm):
-            select.return_value.unsafe_ask.side_effect = ["opencode", "custom"]
+            select.return_value.unsafe_ask.side_effect = ["project", "opencode", "custom"]
             text.return_value.unsafe_ask.return_value = "other/model"
             confirm.return_value.unsafe_ask.return_value = True
             self.assertEqual(self.cli("configure", "--interactive")[0], 0)

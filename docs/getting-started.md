@@ -102,7 +102,9 @@ Replace `provider/model` with the exact listed ID. Do not copy the placeholder l
 python -m projectbrain --root /path/to/project configure --harness hermes --provider PROVIDER --model MODEL
 ```
 
-The CLI stores these settings in the project and passes them to CLI-launched curation. The interactive Configure curator flow offers harness default, OpenCode, or Hermes, then inherited or custom model selection. Custom model IDs and paths are typed as text; the interface does not look up available model IDs. The CLI does not provision keys or configure an endpoint. Native `/curate` in OpenCode and `/project-brain` in Hermes use the active harness model and ignore these CLI model/provider values. See [configuration](configuration.md).
+The CLI stores these settings in the project and passes them to CLI-launched curation. The interactive Configure curator flow asks first where the settings belong: the project file, which is committed with the repository, or the user-level defaults in `${XDG_CONFIG_HOME:-~/.config}/projectbrain/config.toml`, which are shared by your projects and not committed. It then offers harness default, OpenCode, or Hermes, then inherited or custom model selection. Custom model IDs and paths are typed as text; the interface does not look up available model IDs. The CLI does not provision keys or configure an endpoint. Native `/curate` in OpenCode and `/project-brain` in Hermes use the active harness model and ignore these CLI model/provider values. See [configuration](configuration.md).
+
+Settings resolve in one order: explicit CLI flags, then the project file, then the user-level defaults, then the harness default. A stored model without a harness means OpenCode, so a project selection is never replaced by a lower user default for the other harness. `pb curate` prints the effective selection and where each value came from. If the user-level file is malformed, the CLI reports its path and stops; repair or remove that file, or pass `--home DIR` to use a different user file location meanwhile.
 
 ## Preview, then run the first curation
 

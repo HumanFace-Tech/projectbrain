@@ -204,7 +204,8 @@ class CuratorEvaluationTests(unittest.TestCase):
         self.assertEqual(report["invocations"], 1)
         argv = popen.call_args.args[0]
         self.assertEqual(argv, [runner.sys.executable, "-m", "projectbrain", "curate", "--root", str(prepared.root),
-                                "inbox", "--run", "--yes", "--model", "provider/model", "--harness", "opencode"])
+                                "inbox", "--run", "--yes", "--model", "provider/model", "--harness", "opencode",
+                                "--home", str(prepared.root.parent / (prepared.root.name + "-pb-home"))])
         self.assertNotIn("--auto", argv)
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
         for stream in ("stdin", "stdout", "stderr"):

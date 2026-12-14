@@ -44,19 +44,77 @@ provider = "PROVIDER"
 
 Replace both uppercase values with supported Hermes values. The provider setting is rejected unless `harness = "hermes"`. The model and provider are optional; when absent, the CLI uses the harness default and warns that its provider, endpoint, and cost are unknown to Project Brain.
 
-Use `pb configure` to update settings. With no flags in a terminal, it opens guided inline choices for harness default, OpenCode, or Hermes, then inherited or custom model selection. A custom model ID and an optional Hermes provider are text fields. The interface does not query or validate model catalogs. Ctrl+C or Ctrl+D cancels with exit status 130. Supply options for non-interactive updates:
+Use `pb configure` to update settings. With no flags in a terminal, it opens guided inline choices: first where the settings belong (the project file or the user-level defaults), then harness default, OpenCode, or Hermes, then inherited or custom model selection. A custom model ID and an optional Hermes provider are text fields. The interface does not query or validate model catalogs. Ctrl+C or Ctrl+D cancels with exit status 130. Supply options for non-interactive updates:
 
 ```sh
 pb configure --harness opencode --model provider/model
 pb configure --clear-model
 pb configure --harness hermes --provider PROVIDER --model MODEL
+pb configure --scope user --harness opencode --model provider/model
 ```
+
+`--scope project` (the default) writes `.projectbrain.toml` in the repository;
+`--scope user` writes the user-level defaults and leaves the repository
+untouched.
 
 Use `pb init --knowledge-path docs/knowledge` to select a different knowledge directory before initialization. Paths must be relative, remain inside the Git repository, and cannot use reserved or hidden path components. Initialization refuses a differing existing config; use `pb configure` to change it deliberately.
 
-## CLI precedence
+## User-level defaults
 
-For `pb curate`, explicit `--harness`, `--model`, and `--provider` flags override `.projectbrain.toml`. Project settings override the harness default. `--provider` is Hermes-only. OpenCode model values must have the form `provider/model`.
+`pb configure --scope user` stores shared curator defaults in
+`${XDG_CONFIG_HOME:-~/.config}/projectbrain/config.toml`. The file uses the
+same version 1 schema and holds only `harness`, `model`, and `provider`. It is
+a Project Brain file: no OpenCode or Hermes provider, endpoint, credential,
+permission, or global model is read or written there. When `--home DIR` is
+set, the user file is `DIR/.config/projectbrain/config.toml` and the XDG
+override is ignored; point it at a disposable directory.
+
+Absent user config means no shared default. An invalid user file is reported
+with its path and left untouched; it is never silently replaced. Repair or
+remove that file, or run the command with `--home DIR` to use a different,
+empty user file location while the ambient file is being fixed. The same
+symlink preflight as the project configuration applies to the user file and
+its directory. The file is written with mode `0600` inside a mode `0700`
+directory, replaced atomically, and only after confirmation. Cancelling or a
+failed write leaves the previous bytes unchanged. To roll back, remove the user
+file or restore its previous contents; the repository is never involved.
+
+The user file is not copied into a project. `pb init` and `pb configure`
+without `--scope user` write only what you selected for the project, so a
+shared default never becomes a tracked project preference. The interactive
+`pb configure` asks where the settings belong before it asks for their
+values, and labels the project file as committed with the repository.
+
+## Settings precedence
+
+Curator settings resolve in this order:
+
+1. explicit CLI flags (`--harness`, `--model`, `--provider`),
+2. explicit project settings in `.projectbrain.toml`,
+3. user-level Project Brain defaults,
+4. the harness default.
+
+Explicit CLI flags are the user's decision. The CLI applies them without
+asking again, and `--scope` decides only where a saved value is stored.
+
+Harness, provider, and model travel together:
+
+- A stored layer (the project file or the user file) that stores a model
+  without a harness selects OpenCode, because a bare model is an OpenCode
+  `provider/model` value in the version 1 schema. A higher stored selection is
+  never hijacked by a lower Hermes harness.
+- A CLI `--model` on its own is not a stored selection. It uses the effective
+  harness, and the result is validated before the harness is launched: an
+  OpenCode model must have the form `provider/model`, and `provider` is
+  Hermes-only.
+- A layer that selected a different harness than the effective one cannot
+  contribute its provider or model, so a project that selects OpenCode never
+  inherits a Hermes provider or model from the user defaults. A lower layer
+  that selected the same harness still contributes its model and provider.
+
+`pb curate` prints the effective selection and the layer each value came
+from. The same line is printed after a save, computed from the file that was
+written.
 
 The CLI sends the selected prompt and model choice to `opencode run --dir <repository root>` or finite `hermes chat --oneshot -q ...`. The OpenCode `--dir` argument and the inherited `PWD` both point at the repository root so the harness operates on the selected project regardless of the caller's working directory. Hermes's `--oneshot` mode is explicit because `-q` behavior can differ between TTY and non-TTY invocation. Check the current Hermes [CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands) for the installed version. Project Brain does not hold API keys, make model requests directly, inspect billing, or change native provider configuration. Configure credentials, custom endpoints, and local/LlamaSwap routing in the harness itself. Do not put credentials in `.projectbrain.toml` or committed docs.
 

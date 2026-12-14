@@ -81,6 +81,35 @@ def repository_root(start: Path) -> Path:
     return git_root(start)
 
 
+def check_selection(harness: str | None, model: str | None,
+                    provider: str | None) -> tuple[str | None, str | None, str | None]:
+    """Validate one harness, provider, and model selection.
+
+    The selection is validated as a unit: a provider belongs to Hermes, and an
+    OpenCode model is a `provider/model` pair.
+    """
+    for key, value in (("harness", harness), ("model", model), ("provider", provider)):
+        if value is not None and (
+            not isinstance(value, str) or not value.strip()
+            or value.startswith("-") or any(ord(c) < 32 for c in value)
+        ):
+            raise ProjectBrainError(f"{key} must be a nonempty, non-option string")
+        if isinstance(value, str):
+            rejected = control_format_characters(value)
+            if rejected:
+                raise ProjectBrainError(
+                    f"{key} contains control or format characters: {', '.join(rejected)}"
+                )
+    if harness not in {None, "opencode", "hermes"}:
+        raise ProjectBrainError("harness must be opencode or hermes")
+    if provider and harness != "hermes":
+        raise ProjectBrainError("provider is Hermes-only; use provider/model as the OpenCode model")
+    if ((harness or "opencode") == "opencode" and model
+            and not re.fullmatch(r"[^/\s]+/[^\s]+", model)):
+        raise ProjectBrainError("OpenCode model requires provider/model")
+    return harness, model, provider
+
+
 def check_config(root: Path, config: Config) -> Config:
     if type(config.version) is not int or config.version != 1:
         raise ProjectBrainError("unsupported config version; expected version = 1")
@@ -97,27 +126,9 @@ def check_config(root: Path, config: Config) -> Config:
     resolve_within(root, target)
     if target.exists() and not target.is_dir():
         raise ProjectBrainError("knowledge_path must be a directory")
-    for key in ("harness", "model", "provider"):
-        value = getattr(config, key)
-        if value is not None and (
-            not isinstance(value, str) or not value.strip()
-            or value.startswith("-") or any(ord(c) < 32 for c in value)
-        ):
-            raise ProjectBrainError(f"{key} must be a nonempty, non-option string")
-        if isinstance(value, str):
-            rejected = control_format_characters(value)
-            if rejected:
-                raise ProjectBrainError(
-                    f"{key} contains control or format characters: {', '.join(rejected)}"
-                )
-    if config.harness not in {None, "opencode", "hermes"}:
-        raise ProjectBrainError("harness must be opencode or hermes")
-    if config.provider and config.harness != "hermes":
-        raise ProjectBrainError("provider is Hermes-only; use provider/model as the OpenCode model")
-    if ((config.harness or "opencode") == "opencode" and config.model
-            and not re.fullmatch(r"[^/\s]+/[^\s]+", config.model)):
-        raise ProjectBrainError("OpenCode model requires provider/model")
-    return replace(config, knowledge_path=relative.as_posix())
+    harness, model, provider = check_selection(config.harness, config.model, config.provider)
+    return replace(config, knowledge_path=relative.as_posix(),
+                   harness=harness, model=model, provider=provider)
 
 
 def load_config(root: Path) -> Config:

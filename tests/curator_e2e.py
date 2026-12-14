@@ -133,6 +133,9 @@ def command(prepared: Prepared, harness: str, model: str) -> list[str]:
         sys.executable, "-m", "projectbrain", "curate", "--root", str(prepared.root),
         "inbox" if prepared.name == "writing" else "initial",
         "--run", "--yes", "--model", model, "--harness", harness,
+        # Isolate the Project Brain user defaults; the native harness keeps
+        # the ambient environment, credentials, and provider settings.
+        "--home", str(prepared.root.parent / (prepared.root.name + "-pb-home")),
     ]
 
 

@@ -376,7 +376,10 @@ Linux artifact smoke test.
 
 ### PB-015 - Add Project Brain-owned shared defaults with migration
 
-- [ ] Dependencies: PB-001, PB-003.
+- [x] Dependencies: PB-001, PB-003.
+- Evidence: [settings loader and precedence](projectbrain/global_config.py),
+  [configuration tests](tests/test_project_config.py), and
+  [usage](docs/configuration.md).
 - Existing file hints: `projectbrain/repository.py` (`Config`, `load_config`,
   `save_config`, `check_config`), `projectbrain/cli.py`,
   `projectbrain/prompts.py`, `docs/configuration.md`.
@@ -707,7 +710,6 @@ Linux artifact smoke test.
 | PB-012 | Extend manual summaries into scoped feature and decision receipts. |
 | PB-013 | Record run outcomes and calibrate duration ranges. |
 | PB-014 | Report knowledge health instead of leading with Git state. |
-| PB-015 | Add user defaults without breaking project configuration. |
 | PB-016 | Connect the tested model adapter to the wizard. |
 | PB-017 | Verify the complete revised wizard in a terminal. |
 | PB-018 | Build and verify the supported no-pip delivery path. |

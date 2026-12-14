@@ -12,15 +12,24 @@ settings, user-level Project Brain defaults, then the harness default. Read
 `DIR/.config/projectbrain/config.toml` and ignores the XDG override. Read or
 write nothing in a native harness configuration file.
 
-Treat harness, provider, and model as one selection: the highest layer that
-selects a harness or model owns the selection, so a lower-priority Hermes
-provider or OpenCode model cannot leak into a different harness choice. A CLI
-model-only override uses the effective harness; validate the result before
-launch. Keep v1 TOML and existing model choices readable without rewriting.
+Treat harness, provider, and model as one selection. A stored layer (the
+project file or the user file) that stores a model without a harness selects
+OpenCode, because a bare model is an OpenCode `provider/model` value in the
+version 1 schema. A higher stored selection is therefore never hijacked by a
+lower Hermes harness. A CLI model-only override is not a stored selection: it
+uses the effective harness, and the result is validated before launch. A layer
+that selected a different harness than the effective one cannot contribute its
+provider or model, so a lower-priority Hermes provider or OpenCode model
+cannot leak into a different harness choice; a lower layer that selected the
+same harness still contributes its model and provider. Keep v1 TOML and
+existing model choices readable without rewriting.
 Save a model to project TOML only after the user selects project scope and sees
 that the setting can be committed. A user-default save does not touch the repo.
 Absent user config means no shared default. Invalid config must be reported,
-not silently replaced. Use private permissions and an atomic replacement for
+not silently replaced, and the report names the file so it can be repaired or
+replaced; an explicit home is the escape hatch when the ambient file cannot be
+used. Explicit CLI flags are the user's decision and are not asked again.
+Use private permissions and an atomic replacement for
 confirmed local settings; cancellation and errors leave existing bytes intact.
 To roll back, restore the previous settings or remove only the new user file.
 
@@ -72,6 +81,7 @@ required to ship the archive flow.
 | --- | --- |
 | Existing v1 project, no user defaults | Same effective selection; no file changes. |
 | Project OpenCode selection over a user Hermes default | No Hermes provider or model leaks into the project selection. |
+| Project stores a bare model, user defaults select Hermes | The project selection stays OpenCode; the Hermes layer does not take over. |
 | Cancel, malformed config, or failed save | Existing config bytes and profile remain untouched. |
 | Empty inbox, no adapter, cooldown, or busy lock | No model dispatch; pending inputs remain. |
 | Raw input already tracked, or endpoint not approved | Block that input without sending, archiving, or untracking it. |
