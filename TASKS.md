@@ -124,7 +124,10 @@ Linux artifact smoke test.
 
 ### PB-005 - Specify bounded documentation-first discovery
 
-- [ ] Dependencies: PB-003.
+- [x] Dependencies: PB-003.
+- Evidence: [scan contract](docs/discovery-design.md),
+  [scanner](projectbrain/discovery.py), and [fixtures](tests/test_discovery.py).
+  CLI and legacy discovery replacement are PB-006.
 - Existing file hints: `projectbrain/repository.py` (`EXCLUDED`, limits,
   `enumerate_files`, `discover`), `projectbrain/curation.py` (`curation_plan`),
   `projectbrain/assets/skills/project-brain/references/discovery.md`,
@@ -702,7 +705,6 @@ Linux artifact smoke test.
 
 | Open task | Remaining work |
 | --- | --- |
-| PB-005 | Define the bounded, ignore-aware documentation scan. |
 | PB-006 | Replace the broad inventory with candidate mapping and review. |
 | PB-007 | Align discovery instructions with the new source map. |
 | PB-008 | Accept safe raw drops and identify each input version. |
