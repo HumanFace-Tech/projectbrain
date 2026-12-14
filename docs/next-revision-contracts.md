@@ -1,0 +1,79 @@
+# Next-revision defaults and lifecycle
+
+These are implementation decisions for [the next revision](../PLAN.md), not
+claims about commands already shipped.
+
+## Settings and migration
+
+Resolve curator settings in this order: explicit CLI flags, explicit project
+settings, user-level Project Brain defaults, then the harness default. Read
+`$XDG_CONFIG_HOME/projectbrain/config.toml` (default
+`~/.config/projectbrain/config.toml`). An explicit fake home uses
+`DIR/.config/projectbrain/config.toml` and ignores the XDG override. Read or
+write nothing in a native harness configuration file.
+
+Treat harness, provider, and model as one selection: the highest layer that
+selects a harness or model owns the selection, so a lower-priority Hermes
+provider or OpenCode model cannot leak into a different harness choice. A CLI
+model-only override uses the effective harness; validate the result before
+launch. Keep v1 TOML and existing model choices readable without rewriting.
+Save a model to project TOML only after the user selects project scope and sees
+that the setting can be committed. A user-default save does not touch the repo.
+Absent user config means no shared default. Invalid config must be reported,
+not silently replaced. Use private permissions and an atomic replacement for
+confirmed local settings; cancellation and errors leave existing bytes intact.
+To roll back, restore the previous settings or remove only the new user file.
+
+## Local runs and worker admission
+
+Store run state under the repository Git directory, in `projectbrain/` resolved
+through Git for the current worktree. This keeps it out of the committed tree
+without changing ignore rules. Store attempt start/end, outcome, scope,
+duration, input counts, and opaque IDs, not transcript text, prompts, filenames,
+or credentials. Use mode `0700` for the state directory and `0600` for files
+where supported. Keep the latest attempt and success, plus at most 50 recent
+timing samples; deleting timing history does not delete pending receipts or
+their lifecycle records. Report an unknown estimate until there are at least
+five comparable successful samples; then report a historical range and sample
+count rather than a deadline.
+
+Automatic dispatch defaults off. If the operator opts in and the adapter can
+prove background support, evaluate admission after capture. Start at five
+pending valid receipts (inclusive), a 30-second quiet period checked on
+admission, and a five-minute cooldown after the last attempt. These are tunable
+defaults; no timers or scheduled retries are started. Snapshot at most 20
+inputs and 128 KiB of eligible text per attempt, with a conservative 32,000
+estimated input-token budget and a ten-minute run deadline. Do not equate the
+local estimate with provider billing or context limits. The per-project lock is
+shared by CLI and worker. If admission fails, leave items pending and offer the
+manual preview. Do not reap or overwrite a stale lock automatically.
+
+## Raw input and acknowledgment
+
+Raw input transmission is not covered by routine receipt or worker opt-in.
+Require explicit approval for the specific input and destination before granting
+model access; leave it pending when the endpoint is unknown or approval is
+absent. Local processing also requires operator approval. Put private staging and
+archive under the proposed `.projectbrain-private/` path only after verifying
+containment, ignore status and that the path is not tracked. Do not untrack
+anything. Existing v1 capture UUIDs and files remain intact.
+
+Persist the input ID and observed digest before processing. Acknowledge only
+the exact digest after cataloging, citations, lint and semantic diff review;
+process exit is not acknowledgment. Journal an acknowledged-but-not-archived
+state so retry can finish an archive without repeating synthesis. Confirm the
+same digest and avoid overwriting an archive destination. Default to an
+ignored archive; deletion needs a separate explicit decision and is not
+required to ship the archive flow.
+
+## Failure cases to test
+
+| Case | Expected result |
+| --- | --- |
+| Existing v1 project, no user defaults | Same effective selection; no file changes. |
+| Project OpenCode selection over a user Hermes default | No Hermes provider or model leaks into the project selection. |
+| Cancel, malformed config, or failed save | Existing config bytes and profile remain untouched. |
+| Empty inbox, no adapter, cooldown, or busy lock | No model dispatch; pending inputs remain. |
+| Raw input already tracked, or endpoint not approved | Block that input without sending, archiving, or untracking it. |
+| Failure, concurrent edit, or digest change before acknowledgment | No acknowledgment for the changed or unresolved input. |
+| Crash after acknowledgment but before archive | Retry checks the digest and finishes only the archive. |

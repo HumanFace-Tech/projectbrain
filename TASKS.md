@@ -71,7 +71,9 @@ Linux artifact smoke test.
 
 ### PB-003 - Specify config precedence, local metadata, and lifecycle policy
 
-- [ ] Dependencies: PB-001, PB-002.
+- [x] Dependencies: PB-001, PB-002.
+- Evidence: [settings and lifecycle decisions](docs/next-revision-contracts.md),
+  including migration and failure cases. Runtime changes are separate tasks.
 - Existing file hints: `projectbrain/repository.py` (`Config`, `load_config`,
   `save_config`), `projectbrain/curation.py` (`CurationPlan`, lock lifecycle),
   `docs/configuration.md`, `docs/security.md`.
@@ -695,7 +697,6 @@ Linux artifact smoke test.
 
 | Open task | Remaining work |
 | --- | --- |
-| PB-003 | Specify local state, lifecycle policies, and migration. |
 | PB-005 | Define the bounded, ignore-aware documentation scan. |
 | PB-006 | Replace the broad inventory with candidate mapping and review. |
 | PB-007 | Align discovery instructions with the new source map. |
