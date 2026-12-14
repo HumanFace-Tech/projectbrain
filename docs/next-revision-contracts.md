@@ -1,6 +1,6 @@
 # Next-revision defaults and lifecycle
 
-These are implementation decisions for [the next revision](../PLAN.md), not
+These are implementation decisions for [the next revision](../openspec/changes/complete-project-brain-release/design.md), not
 claims about commands already shipped.
 
 ## Settings and migration

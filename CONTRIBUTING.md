@@ -2,6 +2,8 @@
 
 Project Brain is a Python CLI with bundled, versioned agent instructions. Keep deterministic behavior in the CLI and semantic synthesis in the selected harness. Do not add a second custom agent runtime.
 
+Use [OpenSpec](openspec/changes/complete-project-brain-release/proposal.md) for the active release proposal and [task stack](openspec/changes/complete-project-brain-release/tasks.md). `PLAN.md` and `TASKS.md` point to OpenSpec; do not keep a second backlog there.
+
 ## Before changing files
 
 Read the relevant source and tests. For changes to behavior, inspect `docs/design.md` and `brainstorm.md` to understand the intended boundary and historical proposals. The design file is protected from routine edits; update implementation or public docs to reflect the current code instead.
