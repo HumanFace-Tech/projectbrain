@@ -19,6 +19,7 @@ from projectbrain.curation import (
     run_curation,
 )
 from projectbrain.errors import NotAGitRepository, ProjectBrainError
+from projectbrain.ingestion import classify_inbox
 from projectbrain.installer import (
     apply_install,
     detect,
@@ -177,8 +178,10 @@ class RepositoryTests(ProjectCase):
         config.unlink()
         self.init()
         (self.root / "knowledge/inbox/escape.md").symlink_to(outside / "missing")
-        with self.assertRaises(ProjectBrainError):
-            pending_inbox(self.root, Config())
+        self.assertEqual(pending_inbox(self.root, Config()), [])
+        blocked = classify_inbox(self.root, Config()).inputs
+        self.assertEqual([(item.path, item.status, item.reason) for item in blocked],
+                         [("knowledge/inbox/escape.md", "blocked", "symlinked input")])
         self.assertTrue(validate(self.root))
 
 
@@ -938,18 +941,27 @@ class CurationTests(ProjectCase):
                 pending_inbox(self.root, Config())
         bad = self.root / paths[0]
         original = bad.read_text()
-        bad.write_text("missing frontmatter")
-        with self.assertRaises(ProjectBrainError):
-            curation_plan(self.root, "inbox", Config())
+        bad.write_text("---\ntype: capture\nstatus: pending\n---\n")
+        blocked_plan = curation_plan(self.root, "inbox", Config())
+        self.assertFalse(blocked_plan.no_work)
+        self.assertNotIn(paths[0], blocked_plan.inputs)
+        self.assertEqual(set(blocked_plan.inputs), set(paths[1:]))
+        self.assertIn("blocked", blocked_plan.review)
+        self.assertNotIn(paths[0], blocked_plan.review)
+        self.assertNotIn("\x1b", blocked_plan.review)
         bad.write_text(original)
         (bad.parent / "escape.md").symlink_to(self.base / "missing")
-        with self.assertRaises(ProjectBrainError):
-            pending_inbox(self.root, Config())
+        self.assertEqual(set(pending_inbox(self.root, Config())), set(paths))
 
     def test_malformed_inbox_preflight_refuses_to_launch(self) -> None:
-        self.write("knowledge/inbox/bad.md", "---\nstatus: pending\n---\n")
-        with self.assertRaises(ProjectBrainError):
-            curation_plan(self.root, "inbox", Config())
+        self.write("knowledge/inbox/bad.md", "---\ntype: capture\nstatus: pending\n---\n")
+        plan = curation_plan(self.root, "inbox", Config())
+        self.assertTrue(plan.no_work)
+        self.assertEqual(plan.inputs, [])
+        self.assertIn("blocked", plan.review)
+        with patch("projectbrain.curation.subprocess.run") as run:
+            self.assertEqual(run_curation(plan, confirmed=True), 0)
+            run.assert_not_called()
         self.assertFalse((self.root / ".projectbrain.lock").exists())
 
     def test_changes_preserves_leading_status_spaces_and_excludes_secrets(self) -> None:

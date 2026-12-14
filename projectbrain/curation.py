@@ -5,11 +5,12 @@ import os
 import re
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .discovery import discover_candidates
 from .errors import ProjectBrainError, git_run
+from .ingestion import InboxPreflight, classify_inbox, verify_input_digest
 from .installer import ASSETS, literal_text
 from .repository import (
     CONFIG_NAME,
@@ -18,12 +19,11 @@ from .repository import (
     Config,
     check_config,
     discover_full,
-    enumerate_files,
     read_text,
     secret_name,
 )
 from .safepath import preflight_file
-from .validation import metadata, validate
+from .validation import validate
 
 MODES = ("initial", "inbox", "changes", "lint", "full")
 MANIFEST_PLACEHOLDER = "<PROJECT_BRAIN_INPUT_MANIFEST>"
@@ -40,30 +40,21 @@ class CurationPlan:
     inherited_model: bool
     review: str = ""
     message: str = ""
+    input_digests: dict[str, str] = field(default_factory=dict)
+
+
+def _inbox_preflight(root: Path, config: Config) -> InboxPreflight:
+    scan = classify_inbox(root, config)
+    if not scan.complete:
+        raise ProjectBrainError(
+            f"inbox scan incomplete; refusing preflight ({scan.reason or 'limit reached'})"
+        )
+    return scan
 
 
 def pending_inbox(root: Path, config: Config) -> list[str]:
-    config = check_config(root, config)
-    inbox = root / config.knowledge_path / "inbox"
-    preflight_file(inbox / "SCHEMA.md")
-    if not inbox.exists():
-        return []
-    paths, truncated = enumerate_files(inbox, strict_symlinks=True, discovery_filters=False)
-    if truncated:
-        raise ProjectBrainError("inbox limit reached; refusing incomplete preflight")
-    result = []
-    for path in paths:
-        if path.suffix.lower() == ".md" and path.name != "SCHEMA.md":
-            meta = metadata(read_text(path))
-            if (not all(meta.get(key) for key in ("id", "title", "type", "status"))
-                    or meta.get("type") != "capture"
-                    or not re.fullmatch(r"capture-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", meta.get("id", ""))):
-                raise ProjectBrainError(f"invalid inbox metadata: {path}")
-            if meta.get("status") not in {"pending", "processed"}:
-                raise ProjectBrainError(f"invalid inbox status: {path}")
-            if meta["status"] == "pending":
-                result.append(path.relative_to(root).as_posix())
-    return result
+    scan = _inbox_preflight(root, config)
+    return [item.path for item in scan.inputs if item.eligible_for_model]
 
 
 def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
@@ -78,8 +69,32 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
     if (harness == "opencode" and config.model
             and not re.fullmatch(r"[^/\s]+/[^\s]+", config.model)):
         raise ProjectBrainError("OpenCode --model requires provider/model")
+    inbox_review = ""
+    input_digests: dict[str, str] = {}
     if mode == "inbox":
-        inputs = pending_inbox(root, config)
+        scan = _inbox_preflight(root, config)
+        selected = [item for item in scan.inputs if item.eligible_for_model]
+        inputs = [item.path for item in selected]
+        input_digests = {
+            item.path: item.digest for item in selected if item.digest is not None
+        }
+        review_parts = []
+        blocked = [item for item in scan.inputs if item.blocked]
+        if blocked:
+            review_parts.append(
+                f"Inbox preflight blocked {len(blocked)} unsafe input(s); "
+                "review them locally before retrying"
+            )
+        raw_pending = [
+            item for item in scan.inputs
+            if item.kind == "raw" and item.status == "pending"
+        ]
+        if raw_pending:
+            review_parts.append(
+                f"{len(raw_pending)} raw drop(s) remain pending; raw inputs are not "
+                "sent to a model or manifest until explicit consent and staging"
+            )
+        inbox_review = "; ".join(review_parts)
     elif mode == "changes":
         code, output, error = git_run(["status", "--porcelain=v1", "-z", "--untracked-files=all"], root)
         if code:
@@ -128,7 +143,9 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
             input_review += f"; {len(source_map.unassessed)} unassessed candidate(s) need manual review"
         if not inputs:
             input_review += "; unassessed, manual review required, no broad file inventory used"
-    if mode in {"inbox", "changes"}:
+    if mode == "inbox":
+        input_review = inbox_review
+    elif mode == "changes":
         input_review = ""
     no_work = not inputs
     if mode in {"inbox", "changes"}:
@@ -194,7 +211,7 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
     if harness == "opencode":
         argv.append(prompt)
     return CurationPlan(root, mode, argv, prompt, inputs, no_work, config.model is None,
-                        input_review, message)
+                        input_review, message, input_digests)
 
 
 def run_curation(plan: CurationPlan, confirmed: bool) -> int:
@@ -203,6 +220,8 @@ def run_curation(plan: CurationPlan, confirmed: bool) -> int:
         return 0
     if not confirmed:
         raise ProjectBrainError("curation requires explicit consent")
+    for relative_path, expected_digest in plan.input_digests.items():
+        verify_input_digest(plan.root, relative_path, expected_digest)
     lock = plan.root / ".projectbrain.lock"
     preflight_file(lock)
     try:
