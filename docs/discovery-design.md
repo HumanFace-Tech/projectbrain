@@ -1,11 +1,12 @@
 # Discovery design
 
-Status: **implemented deterministic source-map slice; harness exploration
-pending**. This page specifies PB-005 and describes the scanner in
-[`projectbrain/discovery.py`](../projectbrain/discovery.py) together with the
-deterministic CLI, initialization, wizard, and curation integration. Harness
-exploration of ambiguous candidates remains an open PB-006 gate because the
-current harness runner cannot enforce an approved read-path set; see
+Status: **implemented deterministic source-map slice with explicit unavailable
+assessment and manual fallback**. This page specifies PB-005 and describes the
+scanner in [`projectbrain/discovery.py`](../projectbrain/discovery.py) together
+with the deterministic CLI, initialization, wizard, and curation integration.
+Model-assisted exploration of ambiguous candidates is not integrated: no
+production-verified isolated route exists, so discovery reports assessment as
+unavailable and keeps manual review; see
 [remaining integration gate](#remaining-pb-006-gate).
 
 ## Purpose
@@ -102,6 +103,10 @@ Ignore rules are resolved with `git check-ignore`, which respects the index: a
 tracked file stays eligible even when a later ignore pattern would match it.
 Nested `.gitignore` files and `.git/info/exclude` apply.
 
+The scanner does not treat an ignore pattern as a privacy boundary for tracked
+files. Keep private material untracked and outside discovery paths; the explicit
+secret, private-staging, and configured-knowledge exclusions still apply.
+
 The walk is breadth-first by directory level, and ignore checks are batched
 per level and chunked at 256 paths per Git call, so a repository with many
 directories does not spawn one process per directory. Each level is pruned
@@ -168,7 +173,9 @@ inventory:
 - `pb discover` loads the project configuration to prune its configured
   knowledge path and returns the candidate map, explicit document paths, scan
   bounds, exclusions, folder density evidence, completion state, and
-  unassessed candidates. JSON output keeps paths ASCII-escaped.
+  unassessed candidates. It reports `model_assessment: "unavailable"` with the
+  manual-review reason and exposes no model-assessment flag or action. JSON
+  output keeps paths ASCII-escaped.
 - `pb init` and the wizard initialize index links only from explicit eligible
   documents selected from candidates. Text output escapes control characters
   in untrusted paths, and the index notes bounded/incomplete coverage or
@@ -199,17 +206,39 @@ staging, a generated/vendor/dependency tree, or a secret path is reported as
 
 ## Remaining PB-006 gate
 
-Model-assisted exploration of ambiguous candidates is not enabled. The current
-`opencode run --dir ...` and finite `hermes chat --oneshot -q ...` runner
-interfaces do not accept or enforce an approved read-path allowlist, timeout,
-or cancellation contract that limits the harness to the reviewed candidate
-paths. Launching a model for ambiguous exploration would therefore grant
-repository-wide read access beyond the reviewed candidates. PB-006 remains open
-until a verified runner (or operator-approved isolated boundary) can enforce
-those read paths and offline fake tests cover discovered, ambiguous,
-unavailable, cancelled, timeout, and malicious response cases. Until then the
-UI reports the deterministic candidate map or the unassessed/manual-review
-preview state and never falls back to a full inventory.
+Model-assisted exploration of ambiguous candidates is not enabled in the
+product. The current `opencode run --dir ...` and finite
+`hermes chat --oneshot -q ...` runner interfaces do not accept or enforce an
+approved read-path allowlist, timeout, or cancellation contract that limits the
+harness to the reviewed candidate paths. Launching a model for ambiguous
+exploration would therefore grant repository-wide read access beyond the
+reviewed candidates.
+
+The synthetic-only prototype in
+[`tests/isolated_assessment.py`](../tests/isolated_assessment.py) experiments
+with a bubblewrap read-only workspace for explicit fake inputs. It is test code,
+not product integration. It does not prove that an approved staged snapshot is
+race-safe against concurrent host filesystem changes, and its minimal runtime
+mount set is verified only on the host that runs those tests, not for production
+portability or production harness boundaries. Host runtime directories such as
+`/usr`, `/bin`, and `/lib` are visible read-only inside the sandbox, so this is
+not a fully host-private guarantee. Production modules do not import or expose
+the prototype, and nothing in this page claims production readiness for it.
+
+Because no production-verified isolated route exists, discovery keeps the
+deterministic candidate map and reports explicit unavailable/manual state:
+`pb discover` emits `model_assessment: "unavailable"`, a manual-review reason,
+and manual-review guidance; setup and wizard source maps keep the
+unassessed/manual-review fallback. No CLI command or argument launches model
+assessment, preview surfaces make no harness call for discovery, and a model
+response cannot add candidates or path authority because the product consumes
+no model assessment output. If a verified route is added later, it must require
+explicit operator consent and enforce a read boundary restricted to reviewed
+inputs, reject out-of-scope paths, and fall back to manual review when
+assessment is unavailable, failed, cancelled, or timed out.
+
+Until then the UI reports the deterministic candidate map or the
+unassessed/manual-review preview state and never falls back to a full inventory.
 
 ## What the scanner does not do
 
@@ -245,4 +274,13 @@ directory reasons, the Git timeout, truncation, depth and size bounds, bounded
 eligible document expansion, the JavaScript classification regression, and
 reproducibility. CLI, initialization, curation manifest, preview, and wizard
 tests live in [`tests/test_projectbrain.py`](../tests/test_projectbrain.py) and
-[`tests/test_prompts.py`](../tests/test_prompts.py) and make no model calls.
+[`tests/test_prompts.py`](../tests/test_prompts.py) and make no model calls. The
+unavailable/manual fallback contract is tested in
+[`tests/test_discovery_fallback.py`](../tests/test_discovery_fallback.py): it
+checks the explicit unavailable/manual `discover` state, absence of a discovery
+model action or harness call during discovery and preview, no candidate
+widening, and that an unreferenced synthetic assessment fixture neither grants
+new input paths nor leaks its sentinels into output or prompts. The synthetic
+prototype's offline checks live in
+[`tests/test_isolated_assessment.py`](../tests/test_isolated_assessment.py) and
+do not establish production boundaries.

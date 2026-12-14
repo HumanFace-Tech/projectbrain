@@ -156,10 +156,15 @@ def execute(args: argparse.Namespace) -> int:
             "root": str(root),
             "semantics": "documentation-first candidates; not a complete file inventory",
             "assessment": "unassessed" if review_required else "candidate-documents",
+            "model_assessment": "unavailable",
+            "model_assessment_reason": (
+                "no verified isolated read-scoped route; manual review required"
+            ),
             "manual_review": (
                 "Candidate map is unassessed; manual review required; no broad file inventory used."
                 if review_required else
-                "Candidate map only; review ownership, scope and scan coverage before curation."
+                "Candidate map only; manual review required to check ownership, scope and scan "
+                "coverage; model-assisted assessment unavailable."
             ),
             "summary": candidate_summary(source_map),
             "complete": source_map.complete,
