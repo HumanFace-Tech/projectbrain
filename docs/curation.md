@@ -18,11 +18,11 @@ The default curation mode is `inbox`. CLI modes are:
 
 | Mode | CLI input selection |
 | --- | --- |
-| `initial` | Sources selected by bounded project discovery. |
+| `initial` | Bounded documentation candidates outside the knowledge directory. Review the paths before running. |
 | `inbox` | Pending Markdown captures in the configured inbox. Empty inbox exits before launching the harness. |
 | `changes` | Non-knowledge staged, unstaged, and untracked worktree paths, excluding known secrets and unsafe paths. |
-| `lint` | Discovered documentation/source evidence for the harness; post-run deterministic checks also run. |
-| `full` | Bounded discovered evidence for a broad explicit audit. |
+| `lint` | Bounded documentation candidates for the harness; post-run deterministic checks also run. |
+| `full` | A broader, explicit audit of bounded eligible documentation, source, and config files. |
 
 `changes` is not a cursor over commits since a prior review. It does not promise coverage of committed changes or all project history. `full` is a broad explicit request, not a background schedule.
 

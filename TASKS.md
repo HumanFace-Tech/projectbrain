@@ -160,6 +160,8 @@ Linux artifact smoke test.
 ### PB-006 - Implement discovery candidate and source-map review
 
 - [ ] Dependencies: PB-005.
+- Progress: the deterministic map and manual review are wired into the CLI and
+  setup. Model-assisted exploration still needs an enforced read boundary.
 - Existing file hints: `projectbrain/repository.py`, `projectbrain/cli.py`,
   `projectbrain/prompts.py`, `projectbrain/curation.py`.
 - Proposed file hints: `projectbrain/discovery.py`, `tests/test_discovery.py`,
@@ -705,7 +707,7 @@ Linux artifact smoke test.
 
 | Open task | Remaining work |
 | --- | --- |
-| PB-006 | Replace the broad inventory with candidate mapping and review. |
+| PB-006 | Verify a read-scoped harness before offering model-assisted exploration. |
 | PB-007 | Align discovery instructions with the new source map. |
 | PB-008 | Accept safe raw drops and identify each input version. |
 | PB-009 | Verify private staging and archive rules. |

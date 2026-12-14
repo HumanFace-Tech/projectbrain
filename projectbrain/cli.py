@@ -11,6 +11,7 @@ from types import ModuleType
 
 from . import __version__
 from .curation import MODES, curation_plan, run_curation
+from .discovery import candidate_summary, discover_candidates
 from .errors import ProjectBrainError
 from .global_config import (
     Layer,
@@ -29,6 +30,7 @@ from .installer import (
     console_text,
     install_plan,
     install_preview,
+    literal_text,
     profile_notice,
     summarize_install,
 )
@@ -36,7 +38,6 @@ from .repository import (
     capture,
     check_config,
     config_text,
-    discover,
     initialize,
     load_config,
     repository_root,
@@ -146,9 +147,33 @@ def execute(args: argparse.Namespace) -> int:
         return install_command(args)
     root = repository_root(args.root)
     if args.command == "discover":
-        discovery = discover(root)
-        print(json.dumps({"root": str(root), "sources": [asdict(s) for s in discovery.sources],
-                          "truncated": discovery.truncated}, indent=2))
+        config = load_config(root)
+        source_map = discover_candidates(root, config.knowledge_path)
+        review_required = (not source_map.complete or bool(source_map.unassessed)
+                           or not source_map.documents)
+        documents = [asdict(document) for document in source_map.documents]
+        print(json.dumps({
+            "root": str(root),
+            "semantics": "documentation-first candidates; not a complete file inventory",
+            "assessment": "unassessed" if review_required else "candidate-documents",
+            "manual_review": (
+                "Candidate map is unassessed; manual review required; no broad file inventory used."
+                if review_required else
+                "Candidate map only; review ownership, scope and scan coverage before curation."
+            ),
+            "summary": candidate_summary(source_map),
+            "complete": source_map.complete,
+            "reason": source_map.reason,
+            "truncated": source_map.truncated,
+            "bounds": source_map.bounds,
+            "exclusions": source_map.exclusions,
+            "unreadable": list(source_map.unreadable),
+            "folders": [asdict(folder) for folder in source_map.folders],
+            "candidates": [asdict(candidate) for candidate in source_map.candidates],
+            "documents": documents,
+            "sources": documents,
+            "unassessed": list(source_map.unassessed),
+        }, indent=2, ensure_ascii=True))
         return 0
     if args.command == "status":
         print(json.dumps(status(root), indent=2))
@@ -192,13 +217,22 @@ def execute(args: argparse.Namespace) -> int:
             # The saved project file now owns these values; report what it means.
             selection = resolve_selection(Layer(), Layer.from_config(config), user_layer)
     if args.command == "init":
+        source_map = discover_candidates(root, config.knowledge_path)
         created = initialize(root, config)
-        print(f"Initialized/adopted {config.knowledge_path}; created {len(created)} files. Existing content preserved.")
+        print(literal_text(
+            f"Initialized/adopted {config.knowledge_path}; created {len(created)} files. "
+            "Existing content preserved."
+        ))
+        print(literal_text(f"Source map: {candidate_summary(source_map)}"))
+        if source_map.unassessed:
+            print(literal_text(
+                "Unassessed candidates (manual review): " + ", ".join(source_map.unassessed)
+            ))
         print("Next: pb configure --harness opencode --model provider/model; pb curate initial (preview).")
         print(selection_line(selection))
     elif args.command == "configure":
         save_config(root, config)
-        print(config_text(config), end="")
+        print(literal_text(config_text(config)), end="")
         print(selection_line(selection))
     elif args.command == "capture":
         if args.summary is not None and args.summary_option is not None:
@@ -206,20 +240,22 @@ def execute(args: argparse.Namespace) -> int:
         summary = args.summary_option if args.summary_option is not None else args.summary
         if summary is None:
             raise ProjectBrainError("capture needs an explicit summary")
-        print(capture(root, summary, args.source).relative_to(root))
+        print(literal_text(capture(root, summary, args.source).relative_to(root)))
     elif args.command == "lint":
         issues = validate(root)
         print(LIMITS)
         for issue in issues:
-            print(f"{issue.severity}: {issue.path}: {issue.message}")
+            print(literal_text(f"{issue.severity}: {issue.path}: {issue.message}"))
         print(f"{len(issues)} issue(s)")
         return int(bool(issues))
     elif args.command == "curate":
         plan = curation_plan(root, args.mode, config)
+        if plan.review:
+            print(literal_text(plan.review))
         if plan.no_work:
-            print("No pending work; no harness launched.")
+            print(literal_text(plan.message or "No pending work; no harness launched."))
             return 0
-        print("Preview: " + shlex.join(plan.argv))
+        print("Preview: " + literal_text(shlex.join(plan.argv)))
         print(selection_line(selection))
         print("Permissions come from your harness. Use a disposable worktree/container for hard isolation. Partial edits are retained on failure.")
         if plan.inherited_model:

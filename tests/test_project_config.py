@@ -143,6 +143,7 @@ class GlobalConfigTests(ProjectCase):
 
     def test_curate_uses_the_user_default_model_when_the_project_has_none(self) -> None:
         self.init()
+        self.write("README.md", "# Project\n")
         self.write_user('version = 1\nharness = "opencode"\nmodel = "user/model"\n')
         code, output = self.cli("curate", "initial")
         self.assertEqual(code, 0, output)
@@ -151,6 +152,7 @@ class GlobalConfigTests(ProjectCase):
 
     def test_cli_model_only_override_uses_the_effective_harness(self) -> None:
         self.init()
+        self.write("README.md", "# Project\n")
         self.write_user('version = 1\nharness = "hermes"\nmodel = "user-model"\n'
                         'provider = "user-api"\n')
         code, output = self.cli("curate", "initial", "--model", "cli-model")
@@ -268,6 +270,7 @@ class GlobalConfigTests(ProjectCase):
 
     def test_explicit_home_ignores_the_xdg_override_for_reads_and_writes(self) -> None:
         self.init()
+        self.write("README.md", "# Project\n")
         code, output = self.cli("configure", "--scope", "user", "--home", str(self.home),
                                  "--harness", "opencode", "--model", "user/model")
         self.assertEqual(code, 0, output)
@@ -289,6 +292,7 @@ class GlobalConfigTests(ProjectCase):
 
     def test_project_model_only_is_not_hijacked_by_a_lower_user_hermes_default(self) -> None:
         self.init(Config(model="project/model"))
+        self.write("README.md", "# Project\n")
         self.write_user('version = 1\nharness = "hermes"\nmodel = "user-model"\n'
                         'provider = "user-api"\n')
         code, output = self.cli("curate", "initial")
@@ -306,6 +310,7 @@ class GlobalConfigTests(ProjectCase):
 
     def test_cli_model_only_still_uses_the_effective_harness(self) -> None:
         self.init()
+        self.write("README.md", "# Project\n")
         self.write_user('version = 1\nharness = "hermes"\nmodel = "user-model"\n'
                         'provider = "user-api"\n')
         code, output = self.cli("curate", "initial", "--model", "cli-model")

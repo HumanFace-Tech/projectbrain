@@ -86,7 +86,7 @@ For native harness use, restart OpenCode after installation and invoke `/curate 
 ## Typical commands
 
 ```sh
-pb discover       # bounded inventory of likely project evidence
+pb discover       # documentation candidates and scan coverage
 pb status         # local worktree and tracking-ref status
 pb lint           # deterministic Markdown/schema subset
 pb capture --summary 'Approved durable finding' --source docs/design.md

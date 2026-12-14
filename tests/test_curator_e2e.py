@@ -138,10 +138,14 @@ class CuratorEvaluationTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(report["status"], "not_run")
         self.assertEqual(report["invocations"], 0)
-        self.assertEqual(run.call_count, 2)
-        self.assertEqual(popen.call_count, 2)
+        self.assertGreaterEqual(run.call_count, 2)
+        init_calls = [call for call in run.call_args_list
+                      if call.args[0] == ["git", "-c", "init.templateDir=", "init", "-q"]]
+        self.assertEqual(len(init_calls), 2)
         for call in run.call_args_list:
-            self.assertEqual(call.args[0], ["git", "-c", "init.templateDir=", "init", "-q"])
+            self.assertEqual(call.args[0][0], "git")
+        for call in popen.call_args_list:
+            self.assertEqual(Path(call.args[0][0]).name, "git")
         directory = Path(report["directory"])
         self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
         saved = directory / "report.json"

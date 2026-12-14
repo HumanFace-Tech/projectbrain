@@ -1,12 +1,12 @@
-# Discovery design (proposed)
+# Discovery design
 
-Status: **proposed, integration pending**. This page specifies PB-005 and
-describes the implemented scanner in
-[`projectbrain/discovery.py`](../projectbrain/discovery.py). The scanner is not
-wired into `pb discover`, `pb init`, or the wizard yet; PB-006 owns that
-integration, and the existing broad discovery in
-[`projectbrain/repository.py`](../projectbrain/repository.py) still runs
-unchanged.
+Status: **implemented deterministic source-map slice; harness exploration
+pending**. This page specifies PB-005 and describes the scanner in
+[`projectbrain/discovery.py`](../projectbrain/discovery.py) together with the
+deterministic CLI, initialization, wizard, and curation integration. Harness
+exploration of ambiguous candidates remains an open PB-006 gate because the
+current harness runner cannot enforce an approved read-path set; see
+[remaining integration gate](#remaining-pb-006-gate).
 
 ## Purpose
 
@@ -85,11 +85,12 @@ reason.
 | Reason | Rule |
 | --- | --- |
 | `ignored` | Git ignore rules apply, including nested `.gitignore` files and `.git/info/exclude`. |
-| `generated` | `build`, `dist`, `out`, `public`, `.next`, `.cache`, `target`, `coverage`, `__pycache__`. |
+| `generated` | `build`, `dist`, `out`, `public`, `.next`, `.cache`, `target`, `coverage`, `__pycache__`, and temporary `.projectbrain-curation-` transport files. |
 | `dependency` | `node_modules`, `dependencies`, `deps`, `.venv`, `venv`, `env`, `.tox`. |
 | `vendor` | `vendor`, `third_party`. |
 | `secret` | `secrets`, `.secrets`, `credentials`, `.ssh`, `.aws`, `.gnupg`, plus secret file names such as `.env`, `id_rsa`, `*.pem`, `*.key`. |
 | `private` | `.projectbrain-private`, the proposed raw staging and archive location. |
+| `knowledge` | The configured knowledge directory, including its inbox, as passed by the CLI/init/curation caller. Symlink aliases into it are also rejected. |
 | `vcs` | `.git`. |
 | `symlink` | Symlinked directories and files are never followed. |
 | `oversized` | Files larger than the file-size bound are excluded from the numerator and still counted in the denominator. |
@@ -159,11 +160,62 @@ calls. On a synthetic repository with 130 directories and 1,200 files: about
 49 ms and 7 batched calls, against about 180 ms for a one-call-per-directory
 baseline on the same tree.
 
+## CLI, init, wizard, and curation integration
+
+The normal discovery surfaces use the candidate map rather than a broad file
+inventory:
+
+- `pb discover` loads the project configuration to prune its configured
+  knowledge path and returns the candidate map, explicit document paths, scan
+  bounds, exclusions, folder density evidence, completion state, and
+  unassessed candidates. JSON output keeps paths ASCII-escaped.
+- `pb init` and the wizard initialize index links only from explicit eligible
+  documents selected from candidates. Text output escapes control characters
+  in untrusted paths, and the index notes bounded/incomplete coverage or
+  unassessed candidates.
+- `pb curate initial` (and `lint`) pass only explicit eligible `.md`/`.txt`
+  files expanded from candidates. A folder path is never passed as an implicit
+  recursive read grant. Folder candidates are expanded only when the folder
+  scan is complete; ineligible files, oversized files, ignored paths, secrets,
+  private staging, configured knowledge, and symlink aliases are excluded.
+  Root document symlinks use the validated canonical target and are deduplicated.
+- The wizard and CLI previews display candidate-only semantics, scan coverage,
+  and an explicit unassessed/manual-review fallback. When no eligible documents
+  exist or a candidate is blocked or unknown, no broad inventory is used and no
+  harness is launched for an empty initial/lint plan.
+- `full` remains an explicit deeper audit, not a default. It uses one bounded
+  scan and passes explicit eligible regular files classified as documents,
+  source, or configuration, with the same ignore, generated, dependency,
+  vendor, secret, private-staging, configured-knowledge, manifest, and symlink
+  exclusions. It is documented in [getting started](getting-started.md) and
+  never expands to raw staging or configured knowledge/inbox content.
+
+The configured knowledge path is computed by the caller from
+`.projectbrain.toml`, so custom paths such as `docs/brain` are pruned before
+folder density, candidate selection, expansion, or full-audit selection. A
+root symlink whose canonical target falls inside the knowledge tree, private
+staging, a generated/vendor/dependency tree, or a secret path is reported as
+`blocked` with the generic alias reason and is listed as unassessed.
+
+## Remaining PB-006 gate
+
+Model-assisted exploration of ambiguous candidates is not enabled. The current
+`opencode run --dir ...` and finite `hermes chat --oneshot -q ...` runner
+interfaces do not accept or enforce an approved read-path allowlist, timeout,
+or cancellation contract that limits the harness to the reviewed candidate
+paths. Launching a model for ambiguous exploration would therefore grant
+repository-wide read access beyond the reviewed candidates. PB-006 remains open
+until a verified runner (or operator-approved isolated boundary) can enforce
+those read paths and offline fake tests cover discovered, ambiguous,
+unavailable, cancelled, timeout, and malicious response cases. Until then the
+UI reports the deterministic candidate map or the unassessed/manual-review
+preview state and never falls back to a full inventory.
+
 ## What the scanner does not do
 
 - It does not read file content. ADR and decision detection is based on paths
-  and names only, unlike the existing broad discovery, which inspects
-  headings.
+  and names only. The explicit `full` audit also classifies by path and suffix,
+  not headings.
 - It does not classify files by location. `docs/example.js` is not
   documentation; `artifact_category()` classifies by suffix alone. A
   documentation example under `docs/` is still only a suffix heuristic and
@@ -172,14 +224,6 @@ baseline on the same tree.
   staging.
 - It does not claim ownership, authority, currency, or completeness of any
   candidate.
-
-## Pending integration
-
-PB-006 replaces the broad inventory with this candidate map and exposes it to
-`pb discover`, `pb init`, and the wizard. Until then the existing broad
-discovery in `projectbrain/repository.py` remains the behavior of the CLI,
-including its artifact classification of JavaScript files under a `docs`
-path as documentation.
 
 ## Verification
 
@@ -192,9 +236,13 @@ The scanner tests live in [`tests/test_discovery.py`](../tests/test_discovery.py
 and use temporary Git repositories. They cover the strict threshold at exactly
 80% and above, empty denominators, nested content, ignore rules including
 nested `.gitignore`, `.git/info/exclude`, tracked files and batched calls,
-generated, vendor, dependency, secret and private paths, ignored bulk against
-the scan budget, symlink aliases inside and outside the scan root (secret,
-private, generated, dependency, vendor, ignored, unreadable, oversized,
+generated, vendor, dependency, secret and private paths, configured knowledge
+and inbox pruning including a nested custom path, ignored bulk against the
+scan budget, symlink aliases inside and outside the scan root (secret, private,
+knowledge, generated, dependency, vendor, ignored, unreadable, oversized,
 non-document, dangling, loop and directory targets), the inaccessible root and
-directory reasons, the Git timeout, truncation, depth and size bounds, the
-JavaScript classification regression, and reproducibility.
+directory reasons, the Git timeout, truncation, depth and size bounds, bounded
+eligible document expansion, the JavaScript classification regression, and
+reproducibility. CLI, initialization, curation manifest, preview, and wizard
+tests live in [`tests/test_projectbrain.py`](../tests/test_projectbrain.py) and
+[`tests/test_prompts.py`](../tests/test_prompts.py) and make no model calls.

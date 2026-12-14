@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 
 from .errors import ProjectBrainError, git_root, git_run
+from .installer import literal_text
 from .safepath import (
     create_file,
     preflight_file,
@@ -23,7 +24,8 @@ from .safepath import (
 CONFIG_NAME = ".projectbrain.toml"
 CURATION_MANIFEST_PREFIX = ".projectbrain-curation-"
 EXCLUDED = frozenset({
-    ".git", "node_modules", "dependencies", "deps", "vendor", ".venv", "venv", "env", "__pycache__",
+    ".git", ".projectbrain-private", "node_modules", "dependencies", "deps", "vendor",
+    ".venv", "venv", "env", "__pycache__",
     "build", "dist", ".next", ".cache", "target", "coverage", ".tox",
     "secrets", ".secrets", "credentials", ".ssh", ".aws", ".gnupg",
 })
@@ -63,6 +65,9 @@ class Discovery:
     root: Path
     sources: list[Source]
     truncated: bool = False
+    complete: bool = True
+    reason: str = ""
+    unassessed: tuple[str, ...] = ()
 
 
 class RepositoryStatus(TypedDict):
@@ -221,35 +226,37 @@ def enumerate_files(
     return result, truncated
 
 
-def discover(root: Path) -> Discovery:
-    paths, truncated = enumerate_files(root)
+def discover(root: Path, knowledge_path: str | None = "knowledge") -> Discovery:
+    """Return explicit candidate documents from the bounded source map."""
+    from .discovery import discover_candidates
+
+    source_map = discover_candidates(root, knowledge_path)
+    sources = [Source(document.path, document.category) for document in source_map.documents]
+    return Discovery(
+        root, sorted(sources, key=lambda source: source.path), source_map.truncated,
+        source_map.complete, source_map.reason, source_map.unassessed,
+    )
+
+
+def discover_full(root: Path, knowledge_path: str | None = "knowledge") -> Discovery:
+    """Explicit full audit: bounded eligible files with privacy exclusions."""
+    from .discovery import artifact_category, discover_eligible_files, document_category
+
+    paths, source_map = discover_eligible_files(root, knowledge_path)
     sources: list[Source] = []
-    for path in paths:
-        relative = path.relative_to(root)
-        parts = [p.lower() for p in relative.parts]
-        name = path.name.lower()
-        category = None
-        if "adr" in name or "decision" in name or any(p in {"adrs", "adr", "decisions"} for p in parts):
-            category = "adr"
-        elif any(p in {"openspec", ".specify", "specs"} for p in parts):
-            category = "spec"
-        elif name.startswith("readme"):
-            category = "readme"
-        elif "docs" in parts or path.suffix.lower() in {".md", ".rst"}:
-            category = "docs"
-        elif path.suffix.lower() in {".py", ".js", ".ts", ".tsx", ".go", ".rs", ".java", ".php", ".c", ".cpp"}:
-            category = "source"
-        elif path.suffix.lower() in {".toml", ".ini", ".cfg"}:
-            category = "config"
-        if category in {"docs", "readme"} and path.suffix.lower() == ".md" and path.stat().st_size <= MAX_TEXT:
-            try:
-                if re.search(r"(?im)^#{1,6}\s+.*\b(?:ADR[- ]?\d+|architectur(?:e|al) decision|decisions)\b", read_text(path)):
-                    category = "adr"
-            except ProjectBrainError:
-                pass
-        if category:
-            sources.append(Source(relative.as_posix(), category))
-    return Discovery(root, sorted(sources, key=lambda s: s.path), truncated)
+    for relative in paths:
+        artifact = artifact_category(relative)
+        if artifact == "document":
+            category = document_category(relative) or "document"
+        elif artifact in {"source", "config"}:
+            category = artifact
+        else:
+            continue
+        sources.append(Source(relative, category))
+    return Discovery(
+        root, sorted(sources, key=lambda source: source.path), source_map.truncated,
+        source_map.complete, source_map.reason, source_map.unassessed,
+    )
 
 
 SCHEMA = """# Knowledge schema
@@ -275,15 +282,24 @@ def initialization_plan(root: Path, config: Config) -> dict[Path, str]:
     if config_path.exists() and load_config(root) != config:
         raise ProjectBrainError("existing config differs; use pb configure explicitly")
     knowledge = root / config.knowledge_path
-    discovery = discover(root)
+    discovery = discover(root, config.knowledge_path)
     from urllib.parse import quote
     index = "# Project knowledge\n\nExisting sources remain authoritative.\n\n"
     for source in discovery.sources:
-        if source.category != "source" and not source.path.startswith(config.knowledge_path + "/"):
+        if source.category != "source" and not (
+                source.path == config.knowledge_path
+                or source.path.startswith(config.knowledge_path + "/")):
+            label = literal_text(source.path.replace("[", "").replace("]", ""))
             link = os.path.relpath(root / source.path, knowledge)
-            index += f"- [{source.path.replace('[', '').replace(']', '')}](<{quote(link, safe='/.-_')}>)\n"
-    if discovery.truncated:
-        index += "\nDiscovery was bounded; run pb discover and review coverage.\n"
+            index += f"- [{label}](<{quote(link, safe='/.-_')}>)\n"
+    if discovery.truncated or not discovery.complete:
+        index += "\nDiscovery was bounded or incomplete; run pb discover and review coverage.\n"
+    if discovery.unassessed:
+        index += "\nCandidate source map requires manual review (unassessed):\n" + "".join(
+            f"- `{literal_text(path)}`\n" for path in discovery.unassessed)
+    if not discovery.sources and not discovery.unassessed:
+        index += ("\nNo documentation candidates were identified; discovery is unassessed. "
+                  "Run pb discover and review sources manually.\n")
     planned = {
         config_path: config_text(config),
         knowledge / "index.md": index,

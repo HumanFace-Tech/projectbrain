@@ -84,9 +84,11 @@ python -m projectbrain discover
 
 Without installation, run these from the toolkit checkout with `--root /path/to/project` added to each command.
 
-The target must be inside a Git worktree. `init` creates `.projectbrain.toml` and the minimal knowledge controls if missing. Its default knowledge path is `knowledge/`. It never replaces existing files. It is scaffolding, not a semantic first curation.
+The target must be inside a Git worktree. `init` creates `.projectbrain.toml` and the minimal knowledge controls if missing. Its default knowledge path is `knowledge/`. It never replaces existing files. It is scaffolding, not a semantic first curation. The generated index links explicit eligible documents selected from candidate locations; untrusted path text is control-escaped.
 
-Discovery is bounded to 5,000 visited files and depth 12. It excludes common dependency/build directories and filenames that look like secrets. Review `discover` output and any truncation warning; a bounded inventory does not prove it found every relevant source.
+`discover` and `init` use the compact documentation-first candidate map: root guidance and documentation files, known documentation/specification folders, and root folders whose eligible files are strictly more than 80% Markdown or text. The scan is bounded to 5,000 entries, depth 12, and 1 MB per file, honors Git ignore rules, and excludes generated, dependency, vendor, secret, private staging, configured knowledge/inbox, and symlink paths. Candidate folders expand only to explicit eligible `.md`/`.txt` files, never as an implicit recursive folder grant; folder paths are not passed to curation. Review `discover` output, scan coverage, exclusions, and any unassessed candidates. An empty, blocked, or incomplete map is shown as unassessed with manual review required, never as a broad file inventory. `discover` starts no model. Paths are emitted so control characters are escaped.
+
+`initial` curation previews only those explicit candidate documents. `full` is a separate explicit deeper audit of bounded eligible documents, source, and configuration files with the same privacy, ignore, knowledge, private-staging, and symlink exclusions; it is not the default. Passing `--run` for an empty initial plan does not launch a harness. Resolution of ambiguous candidates with a harness model is still pending: the current runner cannot enforce an approved read-path allowlist, so no extra exploration launch is made.
 
 ## Configure the CLI curation model
 
@@ -116,7 +118,7 @@ git diff
 python -m projectbrain --root /path/to/project curate initial
 ```
 
-`curate initial` previews the harness command and does not write a manifest or other curation file. Choose a model and endpoint you trust. After consent and lock acquisition, execution creates a mode-0600 temporary JSON input manifest in the repository root. It passes a bounded prompt referring to that manifest and the bundled workflow, then removes the manifest on exit or error. The first audit can read project evidence and can make model-backed edits inside the configured knowledge directory. If you need enforced isolation, use a disposable Git worktree or a container with deliberately scoped mounts and permissions. A prompt alone cannot enforce file or network access.
+`curate initial` previews the harness command and source-map coverage without writing a manifest or other curation file. The preview reports the count of explicit eligible Markdown/text candidate files; the manifest lists those explicit files only after confirmed execution and never passes candidate folder paths. Choose a model and endpoint you trust. After consent and lock acquisition, execution creates a mode-0600 temporary JSON input manifest in the repository root. It passes a bounded prompt referring to that manifest and the bundled workflow, then removes the manifest on exit or error. The first audit can read project evidence and can make model-backed edits inside the configured knowledge directory. If you need enforced isolation, use a disposable Git worktree or a container with deliberately scoped mounts and permissions. A prompt alone cannot enforce file or network access.
 
 After reviewing the preview, run:
 

@@ -34,6 +34,7 @@ from projectbrain.repository import (
     Config,
     capture,
     discover,
+    discover_full,
     initialize,
     load_config,
     repository_root,
@@ -180,6 +181,85 @@ class RepositoryTests(ProjectCase):
             pending_inbox(self.root, Config())
         self.assertTrue(validate(self.root))
 
+
+    def test_candidate_map_cli_prunes_knowledge_and_escapes_control_paths(self) -> None:
+        self.write("README.md", "# Readme\n")
+        self.write("docs/guide.md", "# Guide\n")
+        self.write("docs/bad\x1bname.md", "# Control\n")
+        self.write("knowledge/private.md", "KNOWLEDGE-SENTINEL")
+        self.write(".projectbrain-private/inbox/raw.md", "RAW-SENTINEL")
+        code, output = self.cli("discover")
+        self.assertEqual(code, 0, output)
+        payload = json.loads(output)
+        self.assertEqual(payload["assessment"], "candidate-documents")
+        self.assertIn("documentation", payload["semantics"])
+        self.assertIn("docs", [candidate["path"] for candidate in payload["candidates"]])
+        documents = [document["path"] for document in payload["documents"]]
+        self.assertEqual(documents, sorted(["README.md", "docs/bad\x1bname.md", "docs/guide.md"]))
+        self.assertEqual(payload["sources"], payload["documents"])
+        self.assertEqual(payload["unassessed"], [])
+        self.assertNotIn("knowledge/private.md", output)
+        self.assertNotIn(".projectbrain-private", output)
+        self.assertNotIn("KNOWLEDGE-SENTINEL", output)
+        self.assertNotIn("RAW-SENTINEL", output)
+        self.assertNotIn("\x1b", output)
+        self.assertIn("\\u001b", output)
+
+    def test_init_custom_knowledge_prunes_configured_tree_from_index_and_discovery(self) -> None:
+        self.write("README.md", "# Readme\n")
+        self.write("docs/guide.md", "# Guide\n")
+        self.write("docs/brain/old.md", "# Brain\n")
+        self.init(Config(knowledge_path="docs/brain"))
+        index = (self.root / "docs/brain/index.md").read_text()
+        self.assertIn("README.md", index)
+        self.assertIn("docs/guide.md", index)
+        self.assertNotIn("old.md", index)
+        self.assertNotIn("docs/brain", index)
+        result = discover(self.root, "docs/brain")
+        self.assertEqual([source.path for source in result.sources],
+                         ["README.md", "docs/guide.md"])
+        code, output = self.cli("discover")
+        self.assertEqual(code, 0, output)
+        payload = json.loads(output)
+        self.assertEqual([document["path"] for document in payload["documents"]],
+                         ["README.md", "docs/guide.md"])
+        self.assertNotIn("docs/brain", output)
+
+    def test_init_unassessed_fallback_and_control_safe_index(self) -> None:
+        self.write("src/main.py", "pass\n")
+        self.init()
+        index = (self.root / "knowledge/index.md").read_text()
+        self.assertIn("unassessed", index)
+        self.assertIn("manual", index)
+        self.assertNotIn("src/main.py", index)
+
+        other = self.base / "control"
+        other.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=other, check=True)
+        target = other / "docs/bad\x1b.md"
+        target.parent.mkdir()
+        target.write_text("# Control\n", encoding="utf-8")
+        initialize(other, Config())
+        text = (other / "knowledge/index.md").read_text()
+        self.assertNotIn("\x1b", text)
+        self.assertIn("\\u001b", text)
+        self.assertEqual(validate(other), [])
+
+    def test_init_cli_reports_source_map_and_escapes_paths(self) -> None:
+        self.write("README.md", "# Readme\n")
+        self.write("docs/bad\x1b.md", "# Control\n")
+        (self.root / "AGENTS\x1b.md").symlink_to("missing\x1b.md")
+        code, output = self.cli("init")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Source map:", output)
+        self.assertIn("documentation candidates only", output)
+        self.assertIn("Unassessed candidates", output)
+        self.assertNotIn("\x1b", output)
+        self.assertIn("\\u001b", output)
+        index = (self.root / "knowledge/index.md").read_text()
+        self.assertNotIn("\x1b", index)
+        self.assertIn("\\u001b", index)
+
     def test_discovery_categories_exclusions_and_bounds(self) -> None:
         for path in ("README.md", "docs/architecture.md", "openspec/specs/auth/spec.md",
                      ".specify/templates/spec.md", "specs/001/spec.md", "src/main.py"):
@@ -188,13 +268,23 @@ class RepositoryTests(ProjectCase):
                      "build/a.md", "secrets/a.md", ".env", "docs/private.key"):
             self.write(path, "secret")
         (self.root / "docs/link").symlink_to(self.base, target_is_directory=True)
-        result = discover(self.root)
+        result = discover(self.root, "knowledge")
         found = {s.path: s.category for s in result.sources}
-        self.assertEqual(len(found), 6)
-        self.assertEqual(found["docs/architecture.md"], "adr")
-        self.assertEqual(found["src/main.py"], "source")
-        with patch("projectbrain.repository.MAX_FILES", 2):
-            self.assertTrue(discover(self.root).truncated)
+        self.assertEqual(found, {
+            "README.md": "readme",
+            "docs/architecture.md": "document",
+            ".specify/templates/spec.md": "spec",
+            "openspec/specs/auth/spec.md": "spec",
+            "specs/001/spec.md": "spec",
+        })
+        self.assertNotIn("src/main.py", found)
+        self.assertTrue(result.complete)
+        full = discover_full(self.root, "knowledge")
+        full_found = {s.path: s.category for s in full.sources}
+        self.assertEqual(full_found["src/main.py"], "source")
+        self.assertNotIn("secrets/a.md", full_found)
+        with patch("projectbrain.discovery.MAX_SCAN_ENTRIES", 2):
+            self.assertTrue(discover(self.root, "knowledge").truncated)
 
     def test_capture_uuid_pending_and_explicit_sources(self) -> None:
         self.init()
@@ -219,6 +309,7 @@ class RepositoryTests(ProjectCase):
 
     def test_configure_flags_interactive_and_precedence(self) -> None:
         self.init()
+        self.write("README.md", "# Project\n")
         self.assertEqual(self.cli("configure", "--harness", "hermes", "--model", "local", "--provider", "local-api")[0], 0)
         self.assertEqual(load_config(self.root).model, "local")
         with (patch("projectbrain.cli.interactive_terminal", return_value=True),
@@ -700,7 +791,114 @@ class InstallerTests(ProjectCase):
 class CurationTests(ProjectCase):
     def setUp(self) -> None:
         super().setUp()
+        self.write("README.md", "# Project\n")
         self.init()
+        self.commit()
+
+
+    def test_initial_inputs_are_explicit_eligible_documents_and_manifest_safe(self) -> None:
+        self.write(".gitignore", "docs/ignored.md\n")
+        self.write("docs/guide.md", "# Guide\n")
+        self.write("docs/café\x1b.md", "# Guide\n")
+        self.write("docs/code.py", "pass\n")
+        self.write("docs/ignored.md", "ignored\n")
+        self.write("docs/.env", "SECRET")
+        self.write(".projectbrain-private/inbox/raw.md", "RAW-SENTINEL")
+        (self.root / "docs/alias.md").symlink_to("guide.md")
+        plan = curation_plan(self.root, "initial", Config())
+        self.assertEqual(plan.inputs, ["README.md", "docs/café\x1b.md", "docs/guide.md"])
+        self.assertNotIn("docs", plan.inputs)
+        self.assertNotIn("docs/code.py", plan.inputs)
+        self.assertNotIn("docs/.env", plan.inputs)
+        self.assertNotIn(".projectbrain-private/inbox/raw.md", plan.inputs)
+        self.assertIn("documentation candidates only", plan.review)
+        self.assertFalse(plan.no_work)
+        observed: dict[str, object] = {}
+
+        def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            prompt = argv[-1]
+            field = next(line for line in prompt.splitlines() if line.startswith("Input manifest ("))
+            manifest = self.root / json.loads(field.split(": ", 1)[1])
+            observed["manifest"] = manifest.read_text()
+            observed["inputs"] = json.loads(observed["manifest"])
+            self.assertNotIn("RAW-SENTINEL", observed["manifest"])
+            self.assertNotIn("\x1b", observed["manifest"])
+            self.assertFalse(manifest.is_symlink())
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch("projectbrain.curation.subprocess.run", side_effect=fake_run):
+            self.assertEqual(run_curation(plan, True), 0)
+        self.assertEqual(observed["inputs"], plan.inputs)
+        self.assertFalse((self.root / ".projectbrain.lock").exists())
+
+    def test_initial_custom_knowledge_prunes_knowledge_and_inbox(self) -> None:
+        root = self.base / "custom-knowledge"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        (root / "README.md").write_text("# Readme\n", encoding="utf-8")
+        (root / "docs").mkdir()
+        (root / "docs/guide.md").write_text("# Guide\n", encoding="utf-8")
+        (root / "docs/brain").mkdir()
+        (root / "docs/brain/old.md").write_text("# Existing\n", encoding="utf-8")
+        config = Config(knowledge_path="docs/brain")
+        initialize(root, config)
+        capture(root, "Pending evidence", [])
+        plan = curation_plan(root, "initial", config)
+        self.assertEqual(plan.inputs, ["README.md", "docs/guide.md"])
+        self.assertNotIn("docs/brain/old.md", plan.inputs)
+        self.assertFalse(any("inbox" in path for path in plan.inputs))
+
+    def test_initial_empty_source_map_is_unassessed_and_never_launches(self) -> None:
+        root = self.base / "unassessed"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        (root / "src").mkdir()
+        (root / "src/main.py").write_text("pass\n", encoding="utf-8")
+        initialize(root, Config())
+        plan = curation_plan(root, "initial", Config())
+        self.assertTrue(plan.no_work)
+        self.assertEqual(plan.inputs, [])
+        self.assertIn("unassessed", plan.review)
+        self.assertIn("manual review", plan.review)
+        stream = io.StringIO()
+        with (patch("projectbrain.curation.subprocess") as curation_subprocess,
+              contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream)):
+            code = main(["--root", str(root), "curate", "initial", "--yes"])
+        self.assertEqual(code, 0, stream.getvalue())
+        curation_subprocess.run.assert_not_called()
+        output = stream.getvalue()
+        self.assertIn("unassessed", output)
+        self.assertIn("manual review", output)
+        self.assertIn("No pending work", output)
+        self.assertNotIn("Preview only", output)
+        self.assertFalse((root / ".projectbrain.lock").exists())
+        self.assertEqual(list(root.glob(f"{CURATION_MANIFEST_PREFIX}*")), [])
+
+    def test_full_plan_is_explicit_bounded_and_private_safe(self) -> None:
+        self.write(".gitignore", "ignored/\n")
+        self.write("src/main.py", "pass\n")
+        self.write("docs/guide.md", "# Guide\n")
+        self.write("knowledge/private.md", "KNOWLEDGE-SENTINEL")
+        self.write(".projectbrain-private/inbox/raw.md", "RAW-SENTINEL")
+        self.write(".env", "SECRET")
+        self.write("ignored/code.py", "ignored\n")
+        self.write(f"{CURATION_MANIFEST_PREFIX}stale.json", "{}\n")
+        outside = self.base / "escape.py"
+        outside.write_text("pass\n", encoding="utf-8")
+        (self.root / "src/escape.py").symlink_to(outside)
+        plan = curation_plan(self.root, "full", Config())
+        self.assertIn("src/main.py", plan.inputs)
+        self.assertIn("docs/guide.md", plan.inputs)
+        for forbidden in ("knowledge/private.md", ".projectbrain-private/inbox/raw.md",
+                          ".env", "ignored/code.py", "src/escape.py",
+                          f"{CURATION_MANIFEST_PREFIX}stale.json"):
+            self.assertNotIn(forbidden, plan.inputs)
+        self.assertTrue(all((self.root / path).is_file() and not (self.root / path).is_symlink()
+                            for path in plan.inputs))
+        self.assertIn("explicit full deeper audit", plan.review)
+        self.assertIn("excluded", plan.review)
+        self.assertNotIn("RAW-SENTINEL", plan.prompt)
+        self.assertNotIn("KNOWLEDGE-SENTINEL", plan.prompt)
 
     def test_preview_never_launches_even_with_yes(self) -> None:
         before = sorted(self.root.rglob("*"))
@@ -760,6 +958,7 @@ class CurationTests(ProjectCase):
         self.write("src/main.py", "dirty")
         self.write(".env", "secret")
         self.write("dependencies/private.md", "secret")
+        self.write(".projectbrain-private/inbox/raw.md", "RAW-SENTINEL")
         self.write(f"{CURATION_MANIFEST_PREFIX}stale.md", "private transport")
         plan = curation_plan(self.root, "changes", Config())
         self.assertEqual(plan.inputs, ["src/main.py"])

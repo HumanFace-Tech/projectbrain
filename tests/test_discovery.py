@@ -15,6 +15,7 @@ from projectbrain.discovery import (
     MAX_FILE_BYTES,
     artifact_category,
     discover_candidates,
+    discover_eligible_files,
 )
 from projectbrain.errors import ProjectBrainError
 
@@ -48,8 +49,9 @@ class DiscoveryCase(unittest.TestCase):
     def commit(self) -> None:
         self.git(*GIT_IDENTITY, "commit", "-qm", "fixture")
 
-    def scan(self, root: Path | None = None) -> discovery.DiscoveryMap:
-        return discover_candidates(root or self.root)
+    def scan(self, root: Path | None = None,
+             knowledge_path: str | None = None) -> discovery.DiscoveryMap:
+        return discover_candidates(root or self.root, knowledge_path)
 
     def classes(self, result: discovery.DiscoveryMap, path: str) -> tuple[str, ...]:
         for candidate in result.candidates:
@@ -495,6 +497,100 @@ class BoundsTests(DiscoveryCase):
         result = self.scan()
         notes = self.folder(result, "notes")
         self.assertEqual((notes.numerator, notes.denominator), (1, 1))
+
+
+
+class SourceMapIntegrationTests(DiscoveryCase):
+    def test_configured_knowledge_path_and_inbox_are_pruned(self) -> None:
+        self.write("README.md", "# Readme\n")
+        self.write("knowledge/index.md", "# Knowledge\n")
+        self.write("knowledge/inbox/capture.md", "# Capture\n")
+        result = self.scan(knowledge_path="knowledge")
+        self.assertNotIn("knowledge", [folder.path for folder in result.folders])
+        self.assertNotIn("knowledge", [candidate.path for candidate in result.candidates])
+        self.assertEqual([document.path for document in result.documents], ["README.md"])
+        self.assertEqual(result.exclusions["knowledge"], 1)
+
+        nested = self.fresh_repo("nested-knowledge")
+        self.write("docs/guide.md", root=nested)
+        self.write("docs/code.py", root=nested)
+        self.write("docs/brain/page.md", root=nested)
+        self.write("docs/brain/inbox/capture.md", root=nested)
+        nested_result = self.scan(nested, knowledge_path="docs/brain")
+        docs = self.folder(nested_result, "docs")
+        self.assertEqual((docs.numerator, docs.denominator), (1, 2))
+        self.assertIn("convention", self.classes(nested_result, "docs"))
+        self.assertEqual([document.path for document in nested_result.documents],
+                         ["docs/guide.md"])
+        self.assertEqual(nested_result.exclusions["knowledge"], 1)
+
+    def test_private_staging_and_knowledge_aliases_are_blocked(self) -> None:
+        self.write("knowledge/private.md", "KNOWLEDGE-SENTINEL")
+        self.write(".projectbrain-private/inbox/raw.md", "RAW-SENTINEL")
+        (self.root / "AGENTS.md").symlink_to("knowledge/private.md")
+        (self.root / "CLAUDE.md").symlink_to(".projectbrain-private/inbox/raw.md")
+        result = self.scan(knowledge_path="knowledge")
+        for name in ("AGENTS.md", "CLAUDE.md"):
+            candidate = self.candidate(result, name)
+            self.assertEqual(candidate.state, "blocked")
+            self.assertIsNone(candidate.resolved)
+            self.assertEqual(candidate.reason, BLOCKED_ALIAS_REASON)
+        self.assertEqual(set(result.unassessed), {"AGENTS.md", "CLAUDE.md"})
+        self.assertEqual(result.documents, ())
+        text = json.dumps(asdict(result))
+        self.assertNotIn("RAW-SENTINEL", text)
+        self.assertNotIn("KNOWLEDGE-SENTINEL", text)
+        self.assertNotIn("knowledge/private.md", text)
+        self.assertNotIn(".projectbrain-private", text)
+
+    def test_documents_are_explicit_bounded_eligible_markdown_and_text(self) -> None:
+        self.write(".gitignore", "docs/ignored.md\n")
+        self.write("README.md", "# Readme\n")
+        self.write("docs/guide.md", "# Guide\n")
+        self.write("docs/nested/note.txt", "note\n")
+        self.write("docs/code.py", "pass\n")
+        self.write("docs/ignored.md", "ignored\n")
+        self.write("docs/.env", "SECRET")
+        self.write("docs/large.md", "x" * (MAX_FILE_BYTES + 1))
+        self.write("node_modules/pkg/readme.md", "dependency\n")
+        (self.root / "docs/alias.md").symlink_to("guide.md")
+        result = self.scan(knowledge_path="knowledge")
+        self.assertEqual(
+            [document.path for document in result.documents],
+            ["README.md", "docs/guide.md", "docs/nested/note.txt"],
+        )
+        self.assertNotIn("docs", [document.path for document in result.documents])
+        self.assertTrue(result.complete)
+        self.assertIn("convention", self.classes(result, "docs"))
+
+    def test_blocked_and_unknown_candidates_are_unassessed(self) -> None:
+        self.write("outside.md", "OUTSIDE", root=self.base)
+        self.write("specs/code.py", "pass\n")
+        (self.root / "AGENTS.md").symlink_to(self.base / "outside.md")
+        result = self.scan(knowledge_path="knowledge")
+        self.assertEqual(self.candidate(result, "AGENTS.md").state, "blocked")
+        self.assertIn("AGENTS.md", result.unassessed)
+        self.assertIn("specs", result.unassessed)
+        self.assertEqual(result.documents, ())
+
+    def test_eligible_files_are_bounded_and_private_safe_for_full_mode(self) -> None:
+        self.write(".gitignore", "ignored/\n")
+        self.write("README.md", "# Readme\n")
+        self.write("docs/guide.md", "# Guide\n")
+        self.write("src/main.py", "pass\n")
+        self.write("src/oversized.py", "x" * (MAX_FILE_BYTES + 1))
+        self.write("docs/oversized.md", "x" * (MAX_FILE_BYTES + 1))
+        self.write("knowledge/page.md", "knowledge\n")
+        self.write(".projectbrain-private/inbox/raw.md", "RAW\n")
+        self.write("secrets/token.md", "secret\n")
+        self.write(".env", "secret\n")
+        self.write("ignored/code.py", "ignored\n")
+        self.write("src/.projectbrain-curation-stale.json", "{}\n")
+        (self.root / "src/escape.py").symlink_to(self.base / "outside.py")
+        files, result = discover_eligible_files(self.root, "knowledge")
+        self.assertEqual(files, (".gitignore", "README.md", "docs/guide.md", "src/main.py"))
+        self.assertEqual(result.exclusions["oversized"], 2)
+        self.assertTrue(result.complete)
 
 
 if __name__ == "__main__":

@@ -8,15 +8,16 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from .discovery import discover_candidates
 from .errors import ProjectBrainError, git_run
-from .installer import ASSETS
+from .installer import ASSETS, literal_text
 from .repository import (
     CONFIG_NAME,
     CURATION_MANIFEST_PREFIX,
     EXCLUDED,
     Config,
     check_config,
-    discover,
+    discover_full,
     enumerate_files,
     read_text,
     secret_name,
@@ -37,6 +38,8 @@ class CurationPlan:
     inputs: list[str]
     no_work: bool
     inherited_model: bool
+    review: str = ""
+    message: str = ""
 
 
 def pending_inbox(root: Path, config: Config) -> list[str]:
@@ -96,17 +99,67 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
                                 or p.startswith(CURATION_MANIFEST_PREFIX) for p in relative.parts)
                     and not any(p.is_symlink() for p in [root / relative, *(root / relative).parents])):
                 inputs.append(name)
+        input_review = ""
+    elif mode == "full":
+        discovery = discover_full(root, config.knowledge_path)
+        inputs = [source.path for source in discovery.sources]
+        input_review = (
+            f"Source map: explicit full deeper audit; {len(inputs)} bounded eligible file(s); "
+            "configured knowledge, private staging, secrets, ignored, generated/vendor/dependency "
+            "and symlink paths excluded"
+        )
+        if not discovery.complete:
+            input_review += f"; scan incomplete ({discovery.reason or 'unknown'}); manual review recommended"
+        if discovery.unassessed:
+            input_review += f"; {len(discovery.unassessed)} unassessed candidate(s) need manual review"
+        if discovery.truncated:
+            input_review += "; scan truncated"
     else:
-        discovery = discover(root)
-        inputs = [s.path for s in discovery.sources]
-    no_work = mode in {"inbox", "changes"} and not inputs
+        source_map = discover_candidates(root, config.knowledge_path)
+        inputs = [document.path for document in source_map.documents]
+        input_review = (
+            f"Source map: documentation candidates only; {len(inputs)} explicit eligible "
+            f"Markdown/text file(s) from {len(source_map.candidates)} candidate location(s); "
+            "review ownership and scope before curation"
+        )
+        if not source_map.complete:
+            input_review += f"; scan incomplete ({source_map.reason or 'unknown'})"
+        if source_map.unassessed:
+            input_review += f"; {len(source_map.unassessed)} unassessed candidate(s) need manual review"
+        if not inputs:
+            input_review += "; unassessed, manual review required, no broad file inventory used"
+    if mode in {"inbox", "changes"}:
+        input_review = ""
+    no_work = not inputs
+    if mode in {"inbox", "changes"}:
+        message = "No pending work; no harness launched."
+    elif mode == "full":
+        message = ("No pending work: no eligible project files for the explicit full audit; "
+                   "no harness launched.")
+    else:
+        message = ("No pending work: no eligible documentation candidates; source map unassessed; "
+                   "manual review required; no harness launched.")
     skill = ASSETS / "skills" / "project-brain" / "SKILL.md"
     if not skill.is_file():
         raise ProjectBrainError(f"bundled workflow missing: {skill}")
     read_text(skill)
+    if mode == "full":
+        scope = (
+            "Scope: this is an explicit full audit of the bounded eligible files listed in the "
+            "manifest. Configured knowledge, private staging, secrets, ignored and symlink paths "
+            "are excluded. It is not a complete repository inventory or a reason to read other files.\n"
+        )
+    elif mode in {"initial", "lint"}:
+        scope = (
+            "Scope: the manifest lists explicit eligible Markdown/text documentation candidates "
+            "selected deterministically, not folders and not a complete inventory. Read only the "
+            "listed paths; report coverage gaps and any unassessed candidates.\n"
+        )
+    else:
+        scope = ""
     prompt = (
-        f"Project Brain curation mode: {mode}\nRepository: {root}\n"
-        f"Knowledge path: {config.knowledge_path}\n"
+        f"Project Brain curation mode: {mode}\nRepository: {literal_text(root)}\n"
+        f"Knowledge path: {literal_text(config.knowledge_path)}\n"
         "Read the project index and SCHEMA before editing. Existing docs, ADRs, "
         "OpenSpec and Spec Kit remain authoritative. Search before creating pages. "
         "Cite evidence; preserve human edits; report contradictions and uncertainty.\n"
@@ -119,6 +172,7 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
         "unresolved/failed inputs pending; acknowledge only actually reviewed inputs.\n"
         "Leave a reviewable diff and a concise report of reviewed/unresolved inputs. "
         "A no-change result is valid. Run pb lint after edits.\n"
+        + scope +
         f"Input manifest (JSON path, relative to repository): {MANIFEST_PLACEHOLDER}\n"
         "Before curating, read the entire UTF-8 JSON array in the input manifest, "
         "using chunked reads if needed; every element is a repository-relative input path. "
@@ -139,12 +193,13 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
             argv.extend(["--provider", config.provider])
     if harness == "opencode":
         argv.append(prompt)
-    return CurationPlan(root, mode, argv, prompt, inputs, no_work, config.model is None)
+    return CurationPlan(root, mode, argv, prompt, inputs, no_work, config.model is None,
+                        input_review, message)
 
 
 def run_curation(plan: CurationPlan, confirmed: bool) -> int:
     if plan.no_work:
-        print("No pending work; no harness launched.")
+        print(plan.message or "No pending work; no harness launched.")
         return 0
     if not confirmed:
         raise ProjectBrainError("curation requires explicit consent")
@@ -164,7 +219,7 @@ def run_curation(plan: CurationPlan, confirmed: bool) -> int:
         manifest = Path(manifest_name)
         try:
             with os.fdopen(manifest_fd, "w", encoding="utf-8") as stream:
-                json.dump(plan.inputs, stream, ensure_ascii=False)
+                json.dump(plan.inputs, stream, ensure_ascii=True)
                 stream.write("\n")
             prompt = plan.prompt.replace(
                 f"\nInput manifest (JSON path, relative to repository): {MANIFEST_PLACEHOLDER}\n",
@@ -184,7 +239,7 @@ def run_curation(plan: CurationPlan, confirmed: bool) -> int:
             manifest.unlink(missing_ok=True)
         issues = validate(plan.root)
         for issue in issues:
-            print(f"{issue.severity}: {issue.path}: {issue.message}")
+            print(literal_text(f"{issue.severity}: {issue.path}: {issue.message}"))
         if code or issues:
             print("Curation failed or post-run lint failed. Partial edits retained; review the diff. Inputs are not automatically acknowledged.")
         else:

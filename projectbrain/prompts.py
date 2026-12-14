@@ -10,6 +10,7 @@ from prompt_toolkit import print_formatted_text
 from prompt_toolkit.formatted_text import FormattedText
 
 from .curation import MODES, curation_plan, run_curation
+from .discovery import candidate_summary, discover_candidates
 from .errors import ProjectBrainError
 from .global_config import (
     Layer,
@@ -481,7 +482,11 @@ def init(root: Path) -> int:
             return 0
         config = chosen
     planned = initialization_plan(root, config)
+    source_map = discover_candidates(root, config.knowledge_path)
     review_settings(root, config, effective_selection(config))
+    summary([("Source map", candidate_summary(source_map))])
+    if source_map.unassessed:
+        print(literal("Unassessed candidates (manual review): " + ", ".join(source_map.unassessed)))
     for path in planned:
         print(literal(f"  {path} ({'preserve' if path.exists() else 'create'})"))
     if confirm("Initialize this project?"):
@@ -504,9 +509,10 @@ def curate(root: Path) -> int:
                                         provider=selection.provider))
     plan = curation_plan(root, mode, config)
     review_settings(root, config, selection)
-    summary([("Scope", MODE_DESCRIPTIONS[mode]), ("Input paths", len(plan.inputs))])
+    summary([("Scope", MODE_DESCRIPTIONS[mode]), ("Input paths", len(plan.inputs)),
+             ("Source map", plan.review or "not applicable")])
     if plan.no_work:
-        print("No pending work; no harness launched.")
+        print(literal(plan.message or "No pending work; no harness launched."))
         return 0
     print("Permissions come from your harness. Partial edits are retained on failure.")
     if confirm("Run this curation plan?"):

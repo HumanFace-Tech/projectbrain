@@ -453,6 +453,7 @@ class PromptFlowTests(ProjectCase):
 
     def test_curation_confirm_launches_backend_without_autoapproval(self) -> None:
         self.init(Config(harness="hermes", model="local", provider="local-api"))
+        self.write("README.md", "# Project\n")
         self.select.return_value.unsafe_ask.return_value = "full"
         self.confirm.return_value.unsafe_ask.return_value = True
         with patch("projectbrain.prompts.run_curation", return_value=7) as run:
@@ -461,6 +462,31 @@ class PromptFlowTests(ProjectCase):
         self.assertEqual(run.call_args.args[0].argv[:3], ["hermes", "chat", "--oneshot"])
         self.assertNotIn("--yes", run.call_args.args[0].argv)
         self.assertIn("local-api", self.output.getvalue())
+
+
+    def test_init_preview_shows_source_map_and_unassessed_state(self) -> None:
+        self.write("src/main.py", "pass\n")
+        self.text.return_value.unsafe_ask.return_value = "knowledge"
+        self.select.return_value.unsafe_ask.side_effect = ["keep", "inherit"]
+        prompts.init(self.root)
+        self.assertIn("Source map", self.output.getvalue())
+        self.assertIn("documentation candidates only", self.output.getvalue())
+        self.assertIn("unassessed", self.output.getvalue())
+        self.assertIn("manual review", self.output.getvalue())
+        self.assertFalse((self.root / CONFIG_NAME).exists())
+
+    def test_curation_preview_shows_candidate_semantics_without_launch(self) -> None:
+        self.init()
+        self.write("README.md", "# Project\n")
+        self.write("docs/guide.md", "# Guide\n")
+        self.select.return_value.unsafe_ask.return_value = "initial"
+        with patch("projectbrain.prompts.run_curation") as run:
+            prompts.curate(self.root)
+        run.assert_not_called()
+        self.assertIn("Source map:", self.output.getvalue())
+        self.assertIn("documentation candidates only", self.output.getvalue())
+        self.assertIn("Input paths", self.output.getvalue())
+        self.assertNotIn("opencode run", self.output.getvalue())
 
     def test_capture_optional_sources_preview_and_confirmation(self) -> None:
         self.init()
@@ -717,6 +743,7 @@ class AdvertisedModelPickerTests(ProjectCase):
 
     def test_selected_model_reaches_the_cli_subprocess_exactly(self) -> None:
         self.init()
+        self.write("README.md", "# Project\n")
         catalog = self.fake_catalog(("openrouter/Anthropic/claude-3.5-sonnet",))
         with patch("projectbrain.prompts.advertised_models", return_value=catalog):
             self.select.return_value.unsafe_ask.side_effect = [
