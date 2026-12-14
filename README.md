@@ -107,7 +107,24 @@ For an opt-in synthetic evaluation of curator output, see [curator evaluation](d
 
 ## Status
 
-This is an early CLI and harness-integration scaffold. The 134-test suite and an isolated wheel lifecycle test cover deterministic behavior and packaging. `tests/test_install_flow_e2e.py` drives the real terminal with pexpect against disposable profiles and is skipped when pexpect is unavailable. A local OpenCode installation and noninteractive CLI agent query have been checked, but native headless curation, end-to-end curation, and semantic accuracy have not been accepted. The native `/curate inbox` attempt was blocked by a host approval prompt. Hermes has only been checked with fake executables and homes. See the [local demo record](docs/local-demo.md) for scope and limits. Installer snapshots that differ from packaged files are not overwritten; refreshing or removing installed copies is a manual operation. There is no automatic publication, sync bridge, Obsidian vault, remote freshness check, or scheduler.
+The terminal wizard supports shared curator defaults, project overrides, and an
+advertised OpenCode model picker. Setup and `discover` show bounded documentation
+candidates for manual review. Local verification: 272 tests, lint, and the isolated
+wheel lifecycle passed. The Linux no-pip prototype still needs target-server testing.
+
+Open: model-assisted discovery, knowledge status, raw inbox ingestion, and
+background curation. Cron remains deferred. Model-assisted discovery first needs
+an enforced read boundary; Nikro's approval is needed before any live acceptance
+test. No real profile or project is needed to try the deterministic workflow.
+
+From this checkout, with project dependencies installed:
+
+```sh
+demo=$(mktemp -d)
+git -C "$demo" init -q
+printf '# Demo project\n' > "$demo/README.md"
+python -m projectbrain --root "$demo" discover
+```
 
 ## License
 
