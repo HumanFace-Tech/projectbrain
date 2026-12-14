@@ -2,10 +2,20 @@
 
 ## Establish the map
 
-Run `pb discover --root .`; treat its bounded inventory as a starting point, not
-proof that every source was found. Note truncation and unreadable inputs. Stay
-inside the current repository, avoid symlink traversal, dependency/build trees,
-credentials, private raw evidence, and unrelated projects.
+Run `pb discover --root .` and use its deterministic candidate map to guide
+review. It reads metadata, not file content, and starts no model. Treat the map
+as a bounded starting point, not proof that every source was found. Check
+coverage, exclusions, unreadable inputs, truncation, and unassessed candidates.
+Do not widen an empty or incomplete map into a repository-wide inventory.
+
+The scanner honors Git ignore rules, including nested `.gitignore` files and
+`.git/info/exclude`; tracked files remain eligible even if an ignore pattern
+matches them. It also excludes known generated, dependency, vendor, secret,
+private-staging, and configured-knowledge paths. Scan bounds are 5,000 entries,
+depth 12, and 1 MB per file. A root-level documentation symlink can appear as a
+candidate only when its canonical target passes the scanner's containment,
+ignore, eligibility, and size checks. Other symlinks are not followed. Never
+treat a folder candidate as permission to read all descendants.
 
 Read the project index/schema and relevant README, design, architecture, operations,
 and domain docs. Search filenames AND headings for decisions. ADRs may live in a
@@ -28,6 +38,20 @@ status, authority, scope reviewed, and gaps:
 Do not copy whole inventories into canonical pages. Put a concise source map in
 the schema or index, with links and known coverage limits. Keep detailed findings
 only when they aid navigation or explain uncertainty.
+
+Folder density is only a candidate hint. The scanner compares eligible regular
+`.md`/`.txt` files with all eligible regular files under each root folder and
+selects density candidates only when the ratio is strictly greater than 80%.
+Exactly 80% does not qualify. Empty, inaccessible, or truncated scans have
+unknown density; do not infer that a folder is non-documentation or compensate
+by listing the whole repository. Inspect candidate files individually and
+review ownership and authority before relying on them.
+
+Model-assisted assessment of ambiguous candidates is unavailable unless a
+verified isolated route and explicit operator consent exist. Do not launch a
+harness to resolve ambiguity or let model output expand the approved paths.
+When assessment is unavailable, failed, or cancelled, keep the deterministic
+map and use manual review. Report candidates that remain unassessed.
 
 ## Initial synthesis
 

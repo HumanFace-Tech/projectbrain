@@ -4,6 +4,11 @@
 
 1. Record the requested mode, selected inputs, baseline status/diff, and gaps.
    Read the index/schema and mode-specific references before editing.
+   For `initial` and `lint`, use only the explicit eligible documents selected
+   from the deterministic candidate map. A candidate folder is not a recursive
+   read grant. If discovery is empty, incomplete, blocked, or leaves candidates
+   unassessed, keep that limitation visible and use manual review; do not broaden
+   the input set or launch a model to resolve ambiguity.
 2. Build a claim-to-page map. Search titles, stable IDs, synonyms, citations,
    and decision relationships before proposing pages. Check the original evidence.
 3. Separate accepted intent, proposals, observed implementation, inference,
