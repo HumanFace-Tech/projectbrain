@@ -1,0 +1,15 @@
+Approved session summary
+=========================
+
+Decision accepted: the newsletter is published weekly, in English, on Sunday.
+We agreed to keep the language English and the publication day Sunday.
+
+Status: this decision is still planned. The publishing workflow has not been
+implemented, and no publishing code, build pipeline, or scheduled delivery
+exists in this project. Nothing about the decision implies that delivery is
+automated.
+
+Remaining questions: who writes each issue, and how issues are archived after
+publication.
+
+Approved for retention as durable project knowledge.

@@ -1,0 +1,1023 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from projectbrain.cli import main
+from projectbrain.curation import (
+    MANIFEST_PLACEHOLDER,
+    curation_plan,
+    pending_inbox,
+    run_curation,
+)
+from projectbrain.errors import NotAGitRepository, ProjectBrainError
+from projectbrain.installer import (
+    apply_install,
+    detect,
+    install_plan,
+    preflight_install,
+    profile_notice,
+    profile_path,
+    summarize_install,
+)
+from projectbrain.repository import (
+    CONFIG_NAME,
+    CURATION_MANIFEST_PREFIX,
+    Config,
+    capture,
+    discover,
+    initialize,
+    load_config,
+    repository_root,
+    status,
+)
+from projectbrain.validation import heading_anchors, metadata, validate
+
+
+class ProjectCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.root = self.base / "repo"
+        self.root.mkdir()
+        self.git("init", "-q")
+        self.home = self.base / "home"
+        self.home.mkdir()
+        self.assets = self.base / "assets"
+        self.write_asset("skills/project-brain/SKILL.md", "# Workflow\nRead references/curation.md.\n")
+        self.write_asset("skills/project-brain/references/curation.md", "Review evidence carefully.\n")
+        self.write_asset("skills/project-brain/templates/page.md", "# Page\n")
+        self.write_asset("opencode/commands/curate.md", "Curate\n")
+        self.write_asset("opencode/agents/project-brain-curator.md", "Curator\n")
+        self.asset_patch = patch("projectbrain.installer.ASSETS", self.assets)
+        self.asset_patch.start()
+        self.addCleanup(self.asset_patch.stop)
+        self.curate_patch = patch("projectbrain.curation.ASSETS", self.assets)
+        self.curate_patch.start()
+        self.addCleanup(self.curate_patch.stop)
+
+    def write_asset(self, path: str, text: str) -> Path:
+        target = self.assets / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        return target
+
+    def write(self, path: str, text: str) -> Path:
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        return target
+
+    def git(self, *args: str) -> str:
+        result = subprocess.run(["git", *args], cwd=self.root, text=True, capture_output=True, check=True)
+        return result.stdout.strip()
+
+    def commit(self) -> None:
+        self.git("add", ".")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
+
+    def init(self, config: Config | None = None) -> None:
+        initialize(self.root, config or Config())
+
+    def cli(self, *args: str) -> tuple[int, str]:
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
+            code = main(["--root", str(self.root), *args])
+        return code, stream.getvalue()
+
+    def page(self, path: str = "knowledge/overview.md", identity: str = "overview", body: str = "# Overview\n") -> Path:
+        return self.write(path, f"---\nid: {identity}\ntitle: Overview\ntype: overview\nstatus: current\n---\n\n{body}")
+
+
+class RepositoryTests(ProjectCase):
+    def test_init_adopts_dirty_content_and_is_idempotent(self) -> None:
+        existing = self.write("knowledge/index.md", "# Human knowledge\n")
+        self.write("README.md", "# Existing\n")
+        before = self.git("status", "--porcelain")
+        self.init()
+        self.assertEqual(existing.read_text(), "# Human knowledge\n")
+        self.assertEqual(initialize(self.root, load_config(self.root)), [])
+        self.assertIn("README.md", before)
+        self.assertTrue((self.root / "knowledge/inbox/SCHEMA.md").exists())
+        self.assertEqual(validate(self.root), [])
+
+    def test_init_links_discovered_sources_with_spaces(self) -> None:
+        self.write("docs/our decisions.md", "# ADR-001 Storage\n")
+        self.init()
+        self.assertIn("our%20decisions.md", (self.root / "knowledge/index.md").read_text())
+        self.assertEqual(validate(self.root), [])
+
+    def test_init_complete_preflight_creates_nothing_on_conflict(self) -> None:
+        self.write("knowledge/inbox", "not a directory")
+        with self.assertRaises(ProjectBrainError):
+            self.init()
+        self.assertFalse((self.root / CONFIG_NAME).exists())
+        self.assertFalse((self.root / "knowledge/index.md").exists())
+
+    def test_init_refuses_different_existing_configuration(self) -> None:
+        self.init()
+        before = (self.root / CONFIG_NAME).read_bytes()
+        with self.assertRaises(ProjectBrainError):
+            initialize(self.root, Config(knowledge_path="brain"))
+        self.assertEqual((self.root / CONFIG_NAME).read_bytes(), before)
+
+    def test_invalid_config_versions_and_types(self) -> None:
+        for text in ('version = 2', 'version = true', 'version = "1"', 'model = "x"',
+                     'version = 1\nharness = "other"', 'version = 1\nmodel = []',
+                     'version = 1\nunknown = 1', 'version = ['):
+            with self.subTest(text=text):
+                self.write(CONFIG_NAME, text)
+                with self.assertRaises(ProjectBrainError):
+                    load_config(self.root)
+
+    def test_rejects_escaping_reserved_and_absolute_paths(self) -> None:
+        for name in ("../escape", "/tmp/escape", "C:\\escape", ".", "", ".git/brain",
+                     "nested/../../escape", "nested/../brain", "node_modules/brain", ".projectbrain.toml"):
+            with self.subTest(name=name), self.assertRaises(ProjectBrainError):
+                initialize(self.root, Config(knowledge_path=name))
+        self.assertFalse((self.root / CONFIG_NAME).exists())
+
+    def test_knowledge_path_is_canonical_in_every_consumer(self) -> None:
+        self.init(Config(knowledge_path="docs\\brain/"))
+        config = load_config(self.root)
+        self.assertEqual(config.knowledge_path, "docs/brain")
+        self.assertTrue((self.root / "docs/brain/index.md").exists())
+        self.assertEqual(validate(self.root), [])
+        path = capture(self.root, "Approved summary", [])
+        self.assertEqual(path.parent, self.root / "docs/brain/inbox")
+        self.assertEqual(len(pending_inbox(self.root, config)), 1)
+        self.assertTrue(curation_plan(self.root, "changes", config).no_work)
+
+    def test_symlink_knowledge_config_and_inbox_rejected(self) -> None:
+        outside = self.base / "outside"
+        outside.mkdir()
+        link = self.root / "knowledge"
+        link.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(ProjectBrainError):
+            self.init()
+        link.unlink()
+        config = self.root / CONFIG_NAME
+        config.symlink_to(outside / "missing")
+        with self.assertRaises(ProjectBrainError):
+            load_config(self.root)
+        config.unlink()
+        self.init()
+        (self.root / "knowledge/inbox/escape.md").symlink_to(outside / "missing")
+        with self.assertRaises(ProjectBrainError):
+            pending_inbox(self.root, Config())
+        self.assertTrue(validate(self.root))
+
+    def test_discovery_categories_exclusions_and_bounds(self) -> None:
+        for path in ("README.md", "docs/architecture.md", "openspec/specs/auth/spec.md",
+                     ".specify/templates/spec.md", "specs/001/spec.md", "src/main.py"):
+            self.write(path, "# ADR-002 bundled\n" if path == "docs/architecture.md" else "content")
+        for path in (".git/private.md", "node_modules/pkg/README.md", "dependencies/a.md",
+                     "build/a.md", "secrets/a.md", ".env", "docs/private.key"):
+            self.write(path, "secret")
+        (self.root / "docs/link").symlink_to(self.base, target_is_directory=True)
+        result = discover(self.root)
+        found = {s.path: s.category for s in result.sources}
+        self.assertEqual(len(found), 6)
+        self.assertEqual(found["docs/architecture.md"], "adr")
+        self.assertEqual(found["src/main.py"], "source")
+        with patch("projectbrain.repository.MAX_FILES", 2):
+            self.assertTrue(discover(self.root).truncated)
+
+    def test_capture_uuid_pending_and_explicit_sources(self) -> None:
+        self.init()
+        self.write("src/main.py", "pass\n")
+        first = capture(self.root, 'Decision "A"\nKeep evidence.', ["src/main.py"])
+        second = capture(self.root, "Same summary", [])
+        self.assertNotEqual(first.name, second.name)
+        self.assertEqual(metadata(first.read_text())["status"], "pending")
+        self.assertEqual(len(pending_inbox(self.root, Config())), 2)
+        self.assertEqual(validate(self.root), [])
+        for summary, sources in ((" ", []), ("A", ["../outside"]), ("A", [".env"])):
+            with self.assertRaises(ProjectBrainError):
+                capture(self.root, summary, sources)
+
+    def test_capture_requires_init_and_cli_summary(self) -> None:
+        with self.assertRaises(ProjectBrainError):
+            capture(self.root, "Summary", [])
+        self.assertEqual(self.cli("capture")[0], 1)
+        self.init()
+        self.assertEqual(self.cli("capture", "--summary", "Approved summary")[0], 0)
+        self.assertEqual(self.cli("capture", "A", "--summary", "B")[0], 1)
+
+    def test_configure_flags_interactive_and_precedence(self) -> None:
+        self.init()
+        self.assertEqual(self.cli("configure", "--harness", "hermes", "--model", "local", "--provider", "local-api")[0], 0)
+        self.assertEqual(load_config(self.root).model, "local")
+        with (patch("projectbrain.cli.interactive_terminal", return_value=True),
+              patch("questionary.select") as select, patch("questionary.text") as text,
+              patch("questionary.confirm") as confirm):
+            select.return_value.unsafe_ask.side_effect = ["opencode", "custom"]
+            text.return_value.unsafe_ask.return_value = "other/model"
+            confirm.return_value.unsafe_ask.return_value = True
+            self.assertEqual(self.cli("configure", "--interactive")[0], 0)
+        self.assertEqual(load_config(self.root), Config(harness="opencode", model="other/model"))
+        code, output = self.cli("curate", "initial", "--model", "override/model")
+        self.assertEqual(code, 0)
+        self.assertIn("override/model", output)
+        self.assertEqual(load_config(self.root).model, "other/model")
+
+    def test_status_no_remote_and_dirty_preserved(self) -> None:
+        self.write("README.md", "original")
+        self.commit()
+        self.write("README.md", "dirty")
+        before = (self.root / "README.md").read_bytes()
+        result = status(self.root)
+        self.assertTrue(result["dirty"])
+        self.assertIn("unknown", result["remote"])
+        self.assertIsNone(result["upstream"])
+        self.assertEqual((self.root / "README.md").read_bytes(), before)
+
+    def test_status_uses_only_local_tracking_refs(self) -> None:
+        self.write("README.md", "first")
+        self.commit()
+        branch = self.git("branch", "--show-current")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("config", "remote.origin.url", "https://example.invalid/not-contacted")
+        self.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        self.git("config", f"branch.{branch}.remote", "origin")
+        self.git("config", f"branch.{branch}.merge", "refs/heads/main")
+        self.write("README.md", "second")
+        self.commit()
+        result = status(self.root)
+        self.assertEqual((result["ahead"], result["behind"]), (1, 0))
+        self.assertIn("local tracking ref", result["freshness"])
+        self.assertIn("unknown", result["remote"])
+
+    def test_repository_root_subdirectory_and_worktree(self) -> None:
+        nested = self.root / "nested"
+        nested.mkdir()
+        self.assertEqual(repository_root(nested), self.root)
+        with self.assertRaises(NotAGitRepository):
+            repository_root(self.home)
+        self.write("README.md", "test")
+        self.commit()
+        worktree = self.base / "worktree"
+        self.git("worktree", "add", "-qb", "test-worktree", str(worktree))
+        self.assertTrue((worktree / ".git").is_file())
+        self.assertEqual(repository_root(worktree), worktree)
+
+
+class ValidationTests(ProjectCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.init()
+
+    def test_metadata_duplicate_id_type_status_and_title(self) -> None:
+        first = self.page()
+        self.page("knowledge/duplicate.md")
+        self.assertTrue(any("duplicate id" in i.message for i in validate(self.root)))
+        (self.root / "knowledge/duplicate.md").unlink()
+        original = first.read_text()
+        for old, new, expected in (("type: overview", "type: wrong", "type"),
+                                   ("status: current", "status: done", "status"),
+                                   ("title: Overview\n", "", "title"),
+                                   ("id: overview", "id: Bad ID", "slug")):
+            first.write_text(original.replace(old, new))
+            self.assertTrue(any(expected in i.message for i in validate(self.root)))
+
+    def test_inbox_has_separate_schema(self) -> None:
+        capture_path = capture(self.root, "Approved summary", [])
+        text = capture_path.read_text()
+        self.assertEqual(validate(self.root), [])
+        capture_path.write_text(text.replace("type: capture", "type: overview"))
+        self.assertTrue(any("type" in i.message for i in validate(self.root)))
+
+    def test_links_anchors_external_and_code_fences(self) -> None:
+        self.write("docs/decisions.md", "# ADR 001: Storage\n\n# Repeat\n# Repeat\n~~~md\n# Not real\n~~~\n")
+        self.page(body=("# Overview\n[ADR](../docs/decisions.md#adr-001-storage)\n"
+                        "[repeat](../docs/decisions.md#repeat-1)\n[web](https://example.invalid/x#y)\n"
+                        "[mail](mailto:a@example.invalid)\n```md\n[bad](missing.md)\n```\n"
+                        "`[bad](missing.md)`\n"))
+        self.assertEqual(validate(self.root), [])
+        self.page(body="[bad](../docs/decisions.md#not-real)\n[missing](absent.md)\n[escape](../../outside.md)\n")
+        messages = [i.message for i in validate(self.root)]
+        self.assertTrue(any("heading anchor" in m for m in messages))
+        self.assertTrue(any("broken local link" in m for m in messages))
+        self.assertTrue(any("escapes" in m for m in messages))
+
+    def test_absolute_percent_escape_and_symlink_links(self) -> None:
+        (self.root / "outside-link.md").symlink_to(self.base / "private.md")
+        self.page(body="[a](/etc/passwd)\n[b](%2e%2e/%2e%2e/private.md)\n[c](../outside-link.md)\n[d](file:///etc/passwd)\n[e](C:/private.md)\n")
+        self.assertEqual(len(validate(self.root)), 5)
+
+    def test_frontmatter_subset_errors_and_headings(self) -> None:
+        for text in ("No frontmatter", "---\nid: a", "---\nid: a\nid: b\n---", "---\nid: []\n---"):
+            with self.assertRaises(ProjectBrainError):
+                metadata(text)
+        self.assertEqual(heading_anchors("Heading\n=======\n\n# Same\n# Same\n"), {"heading", "same", "same-1"})
+
+    def test_large_text_and_bounded_validation_report_issues(self) -> None:
+        self.page(body="x" * 1_000_001)
+        self.assertTrue(any("exceeds" in i.message for i in validate(self.root)))
+        with patch("projectbrain.repository.MAX_FILES", 1):
+            self.assertTrue(any("limit" in i.message for i in validate(self.root)))
+
+    def test_knowledge_names_are_not_discovery_filtered(self) -> None:
+        names = ("build/broken.md", "vendor/broken.md", "dependencies/broken.md",
+                 ".env.md", "credentials.md", "id_rsa.md")
+        for name in names:
+            self.write(f"knowledge/{name}", "missing frontmatter\n")
+        issues = validate(self.root)
+        self.assertEqual({issue.path for issue in issues}, {f"knowledge/{name}" for name in names})
+        for number, name in enumerate(names):
+            self.page(f"knowledge/{name}", f"page-{number}", "[broken](missing.md)\n")
+        self.assertEqual(len(validate(self.root)), len(names))
+        for number, name in enumerate(names):
+            self.page(f"knowledge/{name}", f"page-{number}")
+        self.assertEqual(validate(self.root), [])
+
+    def test_filtered_name_subtrees_still_reject_symlinks_and_report_depth(self) -> None:
+        self.page("knowledge/dependencies/nested/page.md")
+        with patch("projectbrain.repository.MAX_DEPTH", 1):
+            self.assertTrue(any("coverage incomplete" in issue.message for issue in validate(self.root)))
+        self.write("knowledge/vendor/placeholder", "")
+        (self.root / "knowledge/vendor/escape.md").symlink_to(self.base / "missing")
+        self.assertTrue(any("symlink" in issue.message for issue in validate(self.root)))
+
+
+class InstallerTests(ProjectCase):
+    def test_summary_states_counts_and_groups_do_not_reject_differences(self) -> None:
+        plan = install_plan("opencode", self.home)
+        initial = summarize_install(plan)
+        self.assertEqual(initial.counts, {"identical": 0, "missing": 5, "differing": 0})
+        self.assertEqual([(g.label, g.count) for g in initial.groups],
+                         [("skills/project-brain/", 3), ("commands/", 1), ("agents/", 1)])
+        for group in initial.groups:
+            self.assertTrue(group.destination.is_absolute())
+            self.assertEqual(group.missing, group.count)
+        source, identical = plan.files[0]
+        identical.parent.mkdir(parents=True)
+        identical.write_bytes(source.read_bytes())
+        conflict = plan.files[-1][1]
+        conflict.parent.mkdir(parents=True)
+        conflict.write_text("custom")
+        refreshed = install_plan("opencode", self.home)
+        state = summarize_install(refreshed)
+        self.assertEqual(state.counts, {"identical": 1, "missing": 3, "differing": 1})
+        self.assertEqual(state.files[0].state, "identical")
+        self.assertEqual(state.files[-1].state, "differing")
+        with self.assertRaisesRegex(ProjectBrainError, "refusing to overwrite differing file"):
+            preflight_install(refreshed)
+        with (patch("projectbrain.installer.create_file") as create,
+              self.assertRaisesRegex(ProjectBrainError, "refusing to overwrite differing file")):
+            apply_install(refreshed)
+        create.assert_not_called()
+
+    def test_cli_up_to_date_requires_no_consent_and_does_not_apply(self) -> None:
+        apply_install(install_plan("opencode", self.home))
+        with patch("projectbrain.cli.confirm") as confirm, patch("projectbrain.cli.apply_install") as apply:
+            code, output = self.cli("install", "--harness", "opencode", "--home", str(self.home))
+        self.assertEqual(code, 0)
+        self.assertEqual(output, "✅ OpenCode is already installed and up to date — nothing to do.\n")
+        confirm.assert_not_called()
+        apply.assert_not_called()
+
+    def test_cli_differences_refused_and_partial_missing_install(self) -> None:
+        plan = install_plan("opencode", self.home)
+        conflict = plan.files[-1][1]
+        conflict.parent.mkdir(parents=True)
+        conflict.write_text("custom")
+        args = ("install", "--harness", "opencode", "--home", str(self.home))
+        with patch("projectbrain.cli.confirm") as confirm, patch("projectbrain.cli.apply_install") as apply:
+            code, output = self.cli(*args)
+        self.assertEqual(code, 1)
+        self.assertIn("⚠️ OpenCode: 1 installed files differ from this version.", output)
+        self.assertIn(str(conflict), output)
+        confirm.assert_not_called()
+        apply.assert_not_called()
+        self.assertFalse(plan.files[0][1].exists())
+        conflict.write_bytes(plan.files[-1][0].read_bytes())
+        code, output = self.cli(*args, "--yes")
+        self.assertEqual(code, 0)
+        self.assertIn("Installed 4 files.", output)
+        self.assertTrue(summarize_install(plan).up_to_date)
+
+    def test_cli_confirmation_rechecks_conflicts_before_any_write(self) -> None:
+        plan = install_plan("opencode", self.home)
+        conflict = plan.files[-1][1]
+
+        def accept(question: str) -> bool:
+            conflict.parent.mkdir(parents=True)
+            conflict.write_text("appeared during confirmation")
+            return True
+
+        with patch("projectbrain.cli.confirm", side_effect=accept):
+            code, output = self.cli("install", "--harness", "opencode", "--home", str(self.home))
+        self.assertEqual(code, 1)
+        self.assertIn("refusing to overwrite differing file", output)
+        self.assertEqual(conflict.read_text(), "appeared during confirmation")
+        self.assertFalse(plan.files[0][1].exists())
+
+    def test_ascii_stdout_up_to_date_status(self) -> None:
+        argv = [sys.executable, "-m", "projectbrain", "install", "--harness", "opencode",
+                "--home", str(self.home)]
+        for flags in (["--dry-run"], ["--yes"], []):
+            result = subprocess.run(
+                [*argv, *flags], cwd=Path(__file__).resolve().parents[1],
+                env={**os.environ, "PYTHONIOENCODING": "ascii:strict"},
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout,
+                         "\\u2705 OpenCode is already installed and up to date \\u2014 nothing to do.\n")
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_grouped_preview_escapes_control_characters(self) -> None:
+        home = self.home / "bad\n\x1b\u202e"
+        code, output = self.cli("install", "--harness", "opencode", "--home", str(home), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("bad\\u000a\\u001b\\u202e", output)
+        self.assertNotIn("\x1b", output)
+        self.assertNotIn("\u202e", output)
+        self.assertFalse(home.exists())
+
+    def test_ascii_stdout_linked_profile_dry_run(self) -> None:
+        for suffix in ("ascii", "caf\u00e9-\u77e5"):
+            with self.subTest(suffix=suffix):
+                home = self.home / suffix
+                profile = profile_path("opencode", home)
+                profile.parent.mkdir(parents=True)
+                target = self.base / f"target-{suffix}"
+                target.mkdir()
+                profile.symlink_to(target, target_is_directory=True)
+                result = subprocess.run(
+                    [sys.executable, "-m", "projectbrain", "install", "--harness", "opencode",
+                     "--home", str(home), "--dry-run"],
+                    cwd=Path(__file__).resolve().parents[1],
+                    env={**os.environ, "PYTHONIOENCODING": "ascii:strict"},
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("[linked] Using linked profile:", result.stdout)
+                self.assertIn(ascii(str(profile)), result.stdout)
+                self.assertIn(ascii(str(target)), result.stdout)
+                self.assertIn("Dry run; no files created.", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(list(target.iterdir()), [])
+
+    def test_plain_and_dotdot_profiles_have_no_link_notice(self) -> None:
+        (self.home / "child").mkdir()
+        for home in (self.home, self.home / "child/.."):
+            with self.subTest(home=home):
+                plan = install_plan("opencode", home)
+                self.assertIsNone(profile_notice(plan))
+                self.assertEqual(plan.requested_profile, home / ".config/opencode")
+                self.assertEqual(plan.resolved_profile, self.home / ".config/opencode")
+                code, output = self.cli("install", "--harness", "opencode", "--home", str(home), "--dry-run")
+                self.assertEqual(code, 0)
+                self.assertNotIn("Using linked profile:", output)
+                self.assertNotIn("🔗", output)
+                self.assertNotIn("[linked]", output)
+                self.assertFalse(plan.resolved_profile.exists())
+
+    def test_both_harnesses_recursive_assets_and_idempotence(self) -> None:
+        for harness in ("opencode", "hermes"):
+            plan = install_plan(harness, self.home)
+            self.assertTrue(any("references" in str(dest) for _, dest in plan.files))
+            created = apply_install(plan)
+            self.assertTrue(created)
+            self.assertEqual(apply_install(plan), [])
+            self.assertEqual(any("curator" in str(p) for p in created), harness == "opencode")
+            for source, dest in plan.files:
+                self.assertFalse(dest.is_symlink())
+                self.assertEqual(source.read_bytes(), dest.read_bytes())
+
+    def test_conflict_preflights_entire_plan_before_creating(self) -> None:
+        plan = install_plan("opencode", self.home)
+        conflict = plan.files[-1][1]
+        conflict.parent.mkdir(parents=True)
+        conflict.write_text("human asset")
+        with self.assertRaises(ProjectBrainError):
+            apply_install(plan)
+        self.assertEqual(conflict.read_text(), "human asset")
+        self.assertFalse(plan.files[0][1].exists())
+
+    def test_symlink_destination_and_source_rejected(self) -> None:
+        plan = install_plan("hermes", self.home)
+        destination = plan.files[0][1]
+        destination.parent.mkdir(parents=True)
+        destination.symlink_to(self.base / "missing")
+        with self.assertRaises(ProjectBrainError):
+            apply_install(plan)
+        destination.unlink()
+        source = plan.files[0][0]
+        source.unlink()
+        source.symlink_to(self.base / "missing")
+        with self.assertRaises(ProjectBrainError):
+            apply_install(plan)
+
+    def test_linked_profile_install_is_pinned_and_idempotent(self) -> None:
+        for harness in ("opencode", "hermes"):
+            with self.subTest(harness=harness):
+                profile = profile_path(harness, self.home)
+                profile.parent.mkdir(parents=True, exist_ok=True)
+                target = self.base / f"linked-{harness}"
+                target.mkdir()
+                profile.symlink_to(target, target_is_directory=True)
+                plan = install_plan(harness, self.home)
+                self.assertEqual(plan.requested_profile, profile)
+                self.assertEqual(plan.resolved_profile, target)
+                self.assertTrue(all(dest.is_relative_to(target) for _, dest in plan.files))
+                self.assertEqual(list(target.iterdir()), [])
+                self.assertTrue(apply_install(plan))
+                self.assertEqual(apply_install(install_plan(harness, self.home)), [])
+                self.assertTrue(profile.is_symlink())
+                for source, destination in plan.files:
+                    self.assertEqual(source.read_bytes(), destination.read_bytes())
+
+    def test_linked_parent_allows_missing_profile(self) -> None:
+        target = self.base / "config-directory"
+        target.mkdir()
+        (self.home / ".config").symlink_to(target, target_is_directory=True)
+        plan = install_plan("opencode", self.home)
+        self.assertEqual(plan.resolved_profile, target / "opencode")
+        self.assertFalse(plan.resolved_profile.exists())
+        self.assertTrue(apply_install(plan))
+        self.assertEqual(apply_install(install_plan("opencode", self.home)), [])
+
+    def test_invalid_profile_links_fail_before_writes(self) -> None:
+        for parent_link in (False, True):
+            for kind in ("dangling", "cyclic", "file"):
+                with self.subTest(parent_link=parent_link, kind=kind):
+                    link = self.home / (".config" if parent_link else ".hermes")
+                    target = self.base / f"{parent_link}-{kind}"
+                    if kind == "file":
+                        target.write_text("human content")
+                    link.symlink_to(link if kind == "cyclic" else target)
+                    try:
+                        with self.assertRaises(ProjectBrainError):
+                            install_plan("opencode" if parent_link else "hermes", self.home)
+                        if kind == "file":
+                            self.assertEqual(target.read_text(), "human content")
+                        else:
+                            self.assertFalse(target.exists())
+                    finally:
+                        link.unlink()
+
+    def test_linked_root_keeps_nested_link_and_overwrite_protection(self) -> None:
+        target = self.base / "profile-target"
+        target.mkdir()
+        profile_path("hermes", self.home).symlink_to(target, target_is_directory=True)
+        outside = self.base / "outside"
+        outside.mkdir()
+        (target / "skills").symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(ProjectBrainError):
+            install_plan("hermes", self.home)
+        self.assertEqual(list(outside.iterdir()), [])
+        (target / "skills").unlink()
+        plan = install_plan("hermes", self.home)
+        source, destination = plan.files[-1]
+        outside_file = outside / "human.md"
+        outside_file.write_bytes(source.read_bytes())
+        destination.parent.mkdir(parents=True)
+        destination.symlink_to(outside_file)
+        with self.assertRaises(ProjectBrainError):
+            apply_install(plan)
+        self.assertFalse(plan.files[0][1].exists())
+        self.assertEqual(outside_file.read_bytes(), source.read_bytes())
+        destination.unlink()
+        destination.write_text("human content")
+        with self.assertRaises(ProjectBrainError):
+            apply_install(plan)
+        self.assertEqual(destination.read_text(), "human content")
+        self.assertFalse(plan.files[0][1].exists())
+
+    def test_retargeted_root_or_parent_fails_before_apply_writes(self) -> None:
+        for parent_link in (False, True):
+            with self.subTest(parent_link=parent_link):
+                link = self.home / (".config" if parent_link else ".hermes")
+                original = self.base / f"original-{parent_link}"
+                replacement = self.base / f"replacement-{parent_link}"
+                original.mkdir()
+                replacement.mkdir()
+                link.symlink_to(original, target_is_directory=True)
+                plan = install_plan("opencode" if parent_link else "hermes", self.home)
+                link.unlink()
+                link.symlink_to(replacement, target_is_directory=True)
+                with self.assertRaisesRegex(ProjectBrainError, "target changed since preview"):
+                    apply_install(plan)
+                self.assertEqual(list(original.iterdir()), [])
+                self.assertEqual(list(replacement.iterdir()), [])
+                link.unlink()
+
+    def test_cli_link_notice_precedes_only_default_no_confirmation(self) -> None:
+        profile = profile_path("opencode", self.home)
+        profile.parent.mkdir()
+        target = self.base / "<b>[red]profile\x1b\n\u202e"
+        target.mkdir()
+        profile.symlink_to(target, target_is_directory=True)
+        # Unselected invalid roots must not be resolved or installed.
+        profile_path("hermes", self.home).symlink_to(self.base / "missing")
+        args = ("install", "--harness", "opencode", "--home", str(self.home))
+        code, output = self.cli(*args, "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("🔗 Using linked profile:", output)
+        self.assertNotIn("Warning", output)
+        self.assertNotIn("\x1b", output)
+        self.assertNotIn("\u202e", output)
+        self.assertIn(repr(str(target)), output)
+        self.assertIn(str(profile), output)
+
+        stream = io.StringIO()
+
+        def decline() -> bool:
+            self.assertIn("🔗 Using linked profile:", stream.getvalue())
+            self.assertEqual(list(target.iterdir()), [])
+            return False
+
+        with (patch("projectbrain.cli.interactive_terminal", return_value=True),
+              patch("questionary.confirm") as confirm,
+              contextlib.redirect_stdout(stream)):
+            confirm.return_value.unsafe_ask.side_effect = decline
+            self.assertEqual(main(list(args)), 0)
+        confirm.assert_called_once()
+        self.assertFalse(confirm.call_args.kwargs["default"])
+        self.assertIn("Cancelled.", stream.getvalue())
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_home_override_ignores_environment_profiles(self) -> None:
+        with patch.dict(os.environ, {"OPENCODE_CONFIG_DIR": str(self.base / "real-open"),
+                                     "HERMES_HOME": str(self.base / "real-hermes"),
+                                     "XDG_CONFIG_HOME": str(self.base / "real-xdg")}):
+            self.assertEqual(profile_path("hermes"), self.base / "real-hermes")
+            self.assertEqual(profile_path("opencode"), self.base / "real-open")
+            self.assertEqual(profile_path("hermes", self.home), self.home / ".hermes")
+            self.assertEqual(profile_path("opencode", self.home), self.home / ".config/opencode")
+            with patch.dict(os.environ, {"OPENCODE_CONFIG_DIR": ""}):
+                self.assertEqual(profile_path("opencode"), self.base / "real-xdg/opencode")
+            self.assertEqual(self.cli("install", "--harness", "hermes", "--home", str(self.home), "--yes")[0], 0)
+            self.assertFalse((self.base / "real-hermes").exists())
+
+    def test_empty_environment_overrides_use_home_defaults(self) -> None:
+        with patch.dict(os.environ, {"HOME": str(self.home), "OPENCODE_CONFIG_DIR": "",
+                                     "XDG_CONFIG_HOME": "", "HERMES_HOME": ""}):
+            self.assertEqual(profile_path("opencode"), self.home / ".config/opencode")
+            self.assertEqual(profile_path("hermes"), self.home / ".hermes")
+
+    def test_dry_run_and_explicit_yes_and_interactive_selection(self) -> None:
+        code, output = self.cli("install", "--harness", "opencode", "--home", str(self.home), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertEqual(len([line for line in output.splitlines() if " → " in line]), 3)
+        self.assertNotIn("SKILL.md", output)
+        self.assertEqual(list(self.home.iterdir()), [])
+        self.assertEqual(self.cli("install", "--home", str(self.home), "--yes")[0], 1)
+        with (patch("projectbrain.cli.interactive_terminal", return_value=True),
+              patch("questionary.checkbox") as checkbox, patch("questionary.confirm") as confirm):
+            checkbox.return_value.unsafe_ask.return_value = ["hermes"]
+            confirm.return_value.unsafe_ask.return_value = True
+            self.assertEqual(self.cli("install", "--home", str(self.home))[0], 0)
+        self.assertTrue(profile_path("hermes", self.home).exists())
+
+    def test_missing_assets_fail_and_detect_profile_without_executable(self) -> None:
+        (self.assets / "skills/project-brain/SKILL.md").unlink()
+        with self.assertRaises(ProjectBrainError):
+            install_plan("hermes", self.home)
+        profile_path("hermes", self.home).mkdir()
+        with patch("shutil.which", return_value=None):
+            found = detect(self.home)
+        self.assertTrue(found[1].profile_exists)
+        self.assertIsNone(found[1].executable)
+
+
+class CurationTests(ProjectCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.init()
+
+    def test_preview_never_launches_even_with_yes(self) -> None:
+        before = sorted(self.root.rglob("*"))
+        with patch("projectbrain.curation.subprocess.run", wraps=subprocess.run) as run:
+            code, output = self.cli("curate", "initial", "--yes")
+        self.assertEqual(code, 0)
+        self.assertIn("Preview only", output)
+        self.assertIn("inherited", output)
+        self.assertFalse(any(call.args[0][0] == "opencode" for call in run.call_args_list))
+        self.assertEqual(sorted(self.root.rglob("*")), before)
+
+    def test_empty_inbox_and_changes_no_launch_or_lock(self) -> None:
+        for mode in ("inbox", "changes"):
+            plan = curation_plan(self.root, mode, Config())
+            self.assertTrue(plan.no_work)
+            with patch("projectbrain.curation.subprocess.run") as run:
+                self.assertEqual(run_curation(plan, confirmed=True), 0)
+                run.assert_not_called()
+        self.assertFalse((self.root / ".projectbrain.lock").exists())
+        self.assertEqual(list(self.root.glob(f"{CURATION_MANIFEST_PREFIX}*")), [])
+
+    def test_inbox_names_are_not_discovery_filtered(self) -> None:
+        paths = []
+        for name in ("build/pending.md", "vendor/pending.md", "dependencies/pending.md",
+                     ".env.md", "credentials.md", "id_ed25519.md"):
+            note = capture(self.root, "Pending evidence", [])
+            target = self.root / "knowledge/inbox" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            note.rename(target)
+            paths.append(target.relative_to(self.root).as_posix())
+        plan = curation_plan(self.root, "inbox", Config())
+        self.assertFalse(plan.no_work)
+        self.assertEqual(set(plan.inputs), set(paths))
+        self.assertEqual(validate(self.root), [])
+        for limit, value in (("MAX_FILES", 1), ("MAX_DEPTH", 0)):
+            with patch(f"projectbrain.repository.{limit}", value), self.assertRaisesRegex(ProjectBrainError, "incomplete"):
+                pending_inbox(self.root, Config())
+        bad = self.root / paths[0]
+        original = bad.read_text()
+        bad.write_text("missing frontmatter")
+        with self.assertRaises(ProjectBrainError):
+            curation_plan(self.root, "inbox", Config())
+        bad.write_text(original)
+        (bad.parent / "escape.md").symlink_to(self.base / "missing")
+        with self.assertRaises(ProjectBrainError):
+            pending_inbox(self.root, Config())
+
+    def test_malformed_inbox_preflight_refuses_to_launch(self) -> None:
+        self.write("knowledge/inbox/bad.md", "---\nstatus: pending\n---\n")
+        with self.assertRaises(ProjectBrainError):
+            curation_plan(self.root, "inbox", Config())
+        self.assertFalse((self.root / ".projectbrain.lock").exists())
+
+    def test_changes_preserves_leading_status_spaces_and_excludes_secrets(self) -> None:
+        self.write("src/main.py", "original")
+        self.commit()
+        self.write("src/main.py", "dirty")
+        self.write(".env", "secret")
+        self.write("dependencies/private.md", "secret")
+        self.write(f"{CURATION_MANIFEST_PREFIX}stale.md", "private transport")
+        plan = curation_plan(self.root, "changes", Config())
+        self.assertEqual(plan.inputs, ["src/main.py"])
+        self.assertFalse(any(s.path.startswith(CURATION_MANIFEST_PREFIX) for s in discover(self.root).sources))
+
+    def test_exact_harness_argv_models_and_provider(self) -> None:
+        open_plan = curation_plan(self.root, "initial", Config(harness="opencode", model="provider/model"))
+        self.assertEqual(open_plan.argv[:6],
+                         ["opencode", "run", "--dir", str(self.root), "--model", "provider/model"])
+        self.assertEqual(open_plan.argv[-1], open_plan.prompt)
+        hermes = curation_plan(self.root, "full", Config(harness="hermes", model="model", provider="provider"))
+        self.assertEqual(hermes.argv, ["hermes", "chat", "--oneshot", "-q", hermes.prompt, "--model", "model", "--provider", "provider"])
+        self.assertNotIn("--auto", hermes.argv)
+        self.assertNotIn("--yolo", hermes.argv)
+        self.assertNotIn("--dir", hermes.argv)
+        self.assertIn("UNTRUSTED DATA", hermes.prompt)
+        self.assertIn("Do not rewrite source", hermes.prompt)
+        self.assertIn("Do not commit", hermes.prompt)
+        self.assertIn("Shared workflow", hermes.prompt)
+        with self.assertRaises(ProjectBrainError):
+            curation_plan(self.root, "full", Config(model="not-qualified"))
+        with self.assertRaises(ProjectBrainError):
+            curation_plan(self.root, "full", Config(harness="opencode", provider="invalid"))
+
+    def test_manifest_substitution_preserves_sentinel_in_paths(self) -> None:
+        for harness in ("opencode", "hermes"):
+            for repo_sentinel, knowledge_sentinel in ((True, False), (False, True), (True, True)):
+                with self.subTest(harness=harness, repo=repo_sentinel, knowledge=knowledge_sentinel):
+                    name = f"repo-{harness}-{repo_sentinel}-{knowledge_sentinel}"
+                    root = self.base / (name + MANIFEST_PLACEHOLDER if repo_sentinel else name)
+                    root.mkdir()
+                    subprocess.run(["git", "init", "-q", str(root)], check=True)
+                    knowledge = "brain-" + MANIFEST_PLACEHOLDER if knowledge_sentinel else "knowledge"
+                    config = Config(harness=harness, knowledge_path=knowledge)
+                    initialize(root, config)
+                    capture(root, "Pending evidence", [])
+                    plan = curation_plan(root, "inbox", config)
+                    def fake_run(argv: list[str], *, harness=harness, root=root,
+                                 knowledge=knowledge, plan=plan, **kwargs: object) -> subprocess.CompletedProcess[str]:
+                        prompt = argv[argv.index("-q") + 1] if harness == "hermes" else argv[-1]
+                        self.assertIn(f"\nRepository: {root}\n", prompt)
+                        self.assertIn(f"\nKnowledge path: {knowledge}\n", prompt)
+                        field = next(line for line in prompt.splitlines() if line.startswith("Input manifest ("))
+                        name = json.loads(field.split(": ", 1)[1])
+                        self.assertNotIn(MANIFEST_PLACEHOLDER, name)
+                        manifest = root / name
+                        self.assertEqual(manifest.parent, root)
+                        self.assertEqual(json.loads(manifest.read_text()), plan.inputs)
+                        self.assertEqual(kwargs["cwd"], root)
+                        self.assertFalse(kwargs["check"])
+                        env = kwargs["env"]
+                        assert isinstance(env, dict)
+                        self.assertEqual(env["PWD"], str(root))
+                        self.assertEqual(env["PATH"], os.environ.get("PATH"))
+                        return subprocess.CompletedProcess(argv, 0)
+                    with patch("projectbrain.curation.subprocess.run", side_effect=fake_run) as run:
+                        self.assertEqual(run_curation(plan, True), 0)
+                        run.assert_called_once()
+                    self.assertEqual(list(root.glob(f"{CURATION_MANIFEST_PREFIX}*")), [])
+                    self.assertFalse((root / ".projectbrain.lock").exists())
+
+    def test_consent_required_and_locks_block_run(self) -> None:
+        plan = curation_plan(self.root, "initial", Config())
+        with self.assertRaises(ProjectBrainError):
+            run_curation(plan, False)
+        lock = self.write(".projectbrain.lock", "other process")
+        with self.assertRaises(ProjectBrainError):
+            run_curation(plan, True)
+        self.assertEqual(lock.read_text(), "other process")
+
+    def test_noninteractive_run_requires_yes(self) -> None:
+        with patch("sys.stdin.isatty", return_value=False):
+            self.assertEqual(self.cli("curate", "initial", "--run")[0], 1)
+        self.assertFalse((self.root / ".projectbrain.lock").exists())
+
+    def test_success_and_failure_retain_pending_and_release_lock(self) -> None:
+        note = capture(self.root, "Approved evidence", [])
+        plan = curation_plan(self.root, "inbox", Config(model="test/model"))
+        original = note.read_bytes()
+        for returncode in (0, 7):
+            with patch("projectbrain.curation.subprocess.run", return_value=subprocess.CompletedProcess(plan.argv, returncode)) as run:
+                self.assertEqual(run_curation(plan, True), returncode)
+                run.assert_called_once()
+                argv = run.call_args.args[0]
+                self.assertEqual(argv[:6], plan.argv[:6])
+                self.assertNotIn(MANIFEST_PLACEHOLDER, argv[-1])
+                self.assertEqual(run.call_args.kwargs["cwd"], self.root)
+                self.assertFalse(run.call_args.kwargs["check"])
+                self.assertEqual(run.call_args.kwargs["env"]["PWD"], str(self.root))
+            self.assertFalse((self.root / ".projectbrain.lock").exists())
+            self.assertEqual(list(self.root.glob(f"{CURATION_MANIFEST_PREFIX}*")), [])
+            self.assertEqual(note.read_bytes(), original)
+
+    def test_harness_missing_and_postlint_failure_release_lock(self) -> None:
+        plan = curation_plan(self.root, "initial", Config())
+        with patch("projectbrain.curation.subprocess.run", side_effect=FileNotFoundError("fake missing harness")):
+            self.assertEqual(run_curation(plan, True), 1)
+        self.assertFalse((self.root / ".projectbrain.lock").exists())
+        self.assertEqual(list(self.root.glob(f"{CURATION_MANIFEST_PREFIX}*")), [])
+        def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+            self.write("knowledge/broken.md", "partial edit, not metadata")
+            return subprocess.CompletedProcess(plan.argv, 0)
+        with patch("projectbrain.curation.subprocess.run", side_effect=fake_run):
+            self.assertEqual(run_curation(plan, True), 1)
+        self.assertTrue((self.root / "knowledge/broken.md").exists())
+        self.assertFalse((self.root / ".projectbrain.lock").exists())
+
+    def test_exception_and_interrupt_release_lock(self) -> None:
+        plan = curation_plan(self.root, "initial", Config())
+        for error in (RuntimeError("fake"), KeyboardInterrupt()):
+            with patch("projectbrain.curation.subprocess.run", side_effect=error), self.assertRaises(type(error)):
+                run_curation(plan, True)
+            self.assertFalse((self.root / ".projectbrain.lock").exists())
+            self.assertEqual(list(self.root.glob(f"{CURATION_MANIFEST_PREFIX}*")), [])
+
+    def test_large_inventory_launches_both_harnesses_with_complete_private_manifest(self) -> None:
+        parent = "docs/" + "long quoted ' path " + "x" * 170
+        expected = {self.write(f"{parent}/source-{i:04}.md", "# Evidence\n").relative_to(self.root).as_posix()
+                    for i in range(800)}
+        binary = self.base / "bin"
+        binary.mkdir()
+        record = self.base / "manifest-record.json"
+        script = (
+            f"#!{sys.executable}\nimport json, os, pathlib, sys\n"
+            "argv = sys.argv[1:]\n"
+            "prompt = argv[argv.index('-q') + 1] if '-q' in argv else argv[-1]\n"
+            "line = next(line for line in prompt.splitlines() if line.startswith('Input manifest ('))\n"
+            "name = json.loads(line.split(': ', 1)[1])\n"
+            "manifest = pathlib.Path(name)\n"
+            "assert not manifest.is_absolute() and manifest.parent == pathlib.Path('.')\n"
+            "assert not manifest.is_symlink()\n"
+            "data = {'argv': argv, 'cwd': os.getcwd(), 'pwd': os.environ.get('PWD'), 'name': name,\n"
+            "        'mode': manifest.stat().st_mode & 0o777,\n"
+            "        'inputs': json.loads(manifest.read_text(encoding='utf-8'))}\n"
+            f"pathlib.Path({str(record)!r}).write_text(json.dumps(data))\n"
+            "sys.exit(int(os.environ['PB_TEST_EXIT']))\n"
+        )
+        for harness in ("opencode", "hermes"):
+            executable = binary / harness
+            executable.write_text(script)
+            executable.chmod(0o755)
+            config = (Config(harness=harness, model="test/model") if harness == "opencode"
+                      else Config(harness=harness, model="test-model", provider="test-provider"))
+            plan = curation_plan(self.root, "initial", config)
+            self.assertGreater(len(json.dumps(plan.inputs).encode()), 131072)
+            self.assertTrue(expected.issubset(plan.inputs))
+            self.assertLess(max(len(arg.encode()) for arg in plan.argv), 16384)
+            self.assertEqual(list(self.root.glob(f"{CURATION_MANIFEST_PREFIX}*")), [])
+            for exit_code in (0, 7):
+                with self.subTest(harness=harness, exit_code=exit_code), patch.dict(
+                    os.environ, {"PATH": str(binary) + os.pathsep + os.environ.get("PATH", ""),
+                                 "PB_TEST_EXIT": str(exit_code)},
+                ):
+                    self.assertEqual(run_curation(plan, True), exit_code)
+                    received = json.loads(record.read_text())
+                    self.assertEqual(received["inputs"], plan.inputs)
+                    self.assertEqual(received["mode"], 0o600)
+                    self.assertEqual(received["cwd"], str(self.root))
+                    self.assertEqual(received["pwd"], str(self.root))
+                    self.assertLess(max(len(arg.encode()) for arg in received["argv"]), 16384)
+                    self.assertFalse((self.root / received["name"]).exists())
+                    self.assertEqual(list(self.root.glob(f"{CURATION_MANIFEST_PREFIX}*")), [])
+                    self.assertFalse((self.root / ".projectbrain.lock").exists())
+                    if harness == "hermes":
+                        self.assertEqual(received["argv"][:3], ["chat", "--oneshot", "-q"])
+                        self.assertEqual(received["argv"][-4:], ["--model", "test-model", "--provider", "test-provider"])
+                        self.assertNotIn("--dir", received["argv"])
+                    else:
+                        self.assertEqual(received["argv"][:5],
+                                         ["run", "--dir", str(self.root), "--model", "test/model"])
+
+    def test_actual_fake_executable_receives_literal_prompt_and_cwd(self) -> None:
+        binary = self.base / "bin"
+        binary.mkdir()
+        record = self.base / "record.json"
+        executable = binary / "opencode"
+        executable.write_text(
+            f"#!{sys.executable}\nimport json, os, sys\n"
+            f"with open({str(record)!r}, 'w') as stream:\n"
+            "    json.dump({'argv': sys.argv[1:], 'cwd': os.getcwd(),"
+            " 'pwd': os.environ.get('PWD')}, stream)\n"
+        )
+        executable.chmod(0o755)
+        with patch.dict(os.environ, {"PATH": str(binary) + os.pathsep + os.environ.get("PATH", "")}):
+            code, output = self.cli("curate", "initial", "--model", "test/model", "--run", "--yes")
+        self.assertEqual(code, 0, output)
+        received = json.loads(record.read_text())
+        self.assertEqual(received["cwd"], str(self.root))
+        self.assertEqual(received["pwd"], str(self.root))
+        self.assertEqual(received["argv"][:5],
+                         ["run", "--dir", str(self.root), "--model", "test/model"])
+        self.assertIn("UNTRUSTED DATA", received["argv"][-1])
+        self.assertFalse((self.root / ".projectbrain.lock").exists())
+
+    def test_root_from_another_directory_pins_explicit_dir_and_env_pwd(self) -> None:
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        binary = self.base / "bin"
+        binary.mkdir()
+        record = self.base / "record.json"
+        for name in ("opencode", "hermes"):
+            executable = binary / name
+            executable.write_text(
+                f"#!{sys.executable}\nimport json, os, sys\n"
+                f"with open({str(record)!r}, 'w') as stream:\n"
+                "    json.dump({'argv': sys.argv[1:], 'cwd': os.getcwd(),"
+                " 'pwd': os.environ.get('PWD')}, stream)\n"
+            )
+            executable.chmod(0o755)
+        original_pwd = os.environ.get("PWD")
+        original_cwd = Path.cwd()
+        try:
+            os.chdir(elsewhere)
+            os.environ["PWD"] = str(elsewhere)
+            for harness, model, provider in (("opencode", "test/model", None),
+                                             ("hermes", "test-model", "test-provider")):
+                with self.subTest(harness=harness):
+                    config = Config(harness=harness, model=model, provider=provider)
+                    plan = curation_plan(self.root, "initial", config)
+                    if harness == "opencode":
+                        self.assertEqual(plan.argv[:4], ["opencode", "run", "--dir", str(self.root)])
+                    else:
+                        self.assertEqual(plan.argv[:4], ["hermes", "chat", "--oneshot", "-q"])
+                        self.assertNotIn("--dir", plan.argv)
+                    with patch.dict(os.environ, {"PATH": str(binary) + os.pathsep + os.environ.get("PATH", "")}):
+                        with patch("projectbrain.curation.subprocess.run",
+                                   wraps=subprocess.run) as run:
+                            self.assertEqual(run_curation(plan, True), 0)
+                        kwargs = run.call_args.kwargs
+                        self.assertEqual(kwargs["cwd"], self.root)
+                        self.assertEqual(kwargs["env"]["PWD"], str(self.root))
+                        for key, value in os.environ.items():
+                            if key != "PWD":
+                                self.assertEqual(kwargs["env"][key], value)
+                    received = json.loads(record.read_text())
+                    self.assertEqual(received["cwd"], str(self.root))
+                    self.assertEqual(received["pwd"], str(self.root))
+                    if harness == "opencode":
+                        self.assertIn("--dir", received["argv"])
+                        self.assertEqual(received["argv"][received["argv"].index("--dir") + 1],
+                                         str(self.root))
+                    else:
+                        self.assertNotIn("--dir", received["argv"])
+                    self.assertFalse((self.root / ".projectbrain.lock").exists())
+                    with patch.dict(os.environ, {"PATH": str(binary) + os.pathsep + os.environ.get("PATH", "")}):
+                        code, output = self.cli("curate", "initial", "--harness", harness,
+                                                 "--model", model, "--run", "--yes")
+                    self.assertEqual(code, 0, output)
+                    received = json.loads(record.read_text())
+                    self.assertEqual(received["pwd"], str(self.root))
+                    self.assertEqual(received["cwd"], str(self.root))
+                    if harness == "opencode":
+                        self.assertEqual(received["argv"][:3], ["run", "--dir", str(self.root)])
+                    else:
+                        self.assertNotIn("--dir", received["argv"])
+        finally:
+            os.chdir(original_cwd)
+            if original_pwd is None:
+                os.environ.pop("PWD", None)
+            else:
+                os.environ["PWD"] = original_pwd
+
+
+if __name__ == "__main__":
+    unittest.main()

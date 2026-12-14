@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+.projectbrain.lock
+.coverage
+.mypy_cache/
+.ruff_cache/
+.playwright-mcp/
+/pexpect-4.9.0-py2.py3-none-any.whl
+/ptyprocess-0.7.0-py2.py3-none-any.whl

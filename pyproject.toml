@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "projectbrain"
+version = "0.1.0"
+description = "Git-local project knowledge and harness-driven curation"
+requires-python = ">=3.11"
+dependencies = ["questionary==2.1.1", "prompt_toolkit>=3.0.29,<4"]
+
+[project.scripts]
+pb = "projectbrain.cli:main"
+
+[tool.setuptools]
+packages = ["projectbrain"]
+
+[tool.setuptools.package-data]
+projectbrain = ["assets/**/*"]

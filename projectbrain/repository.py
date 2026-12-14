@@ -1,0 +1,347 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import tomllib
+import unicodedata
+import uuid
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import NotRequired, TypedDict
+
+from .errors import ProjectBrainError, git_root, git_run
+from .safepath import (
+    create_file,
+    preflight_file,
+    reject_symlinks,
+    resolve_within,
+    safe_relative,
+)
+
+CONFIG_NAME = ".projectbrain.toml"
+CURATION_MANIFEST_PREFIX = ".projectbrain-curation-"
+EXCLUDED = frozenset({
+    ".git", "node_modules", "dependencies", "deps", "vendor", ".venv", "venv", "env", "__pycache__",
+    "build", "dist", ".next", ".cache", "target", "coverage", ".tox",
+    "secrets", ".secrets", "credentials", ".ssh", ".aws", ".gnupg",
+})
+MAX_FILES = 5000
+MAX_DEPTH = 12
+MAX_TEXT = 1_000_000
+CONTROL_FORMAT_CATEGORIES = frozenset({"Cc", "Cf"})
+
+
+def control_format_characters(value: str) -> list[str]:
+    found: list[str] = []
+    for char in value:
+        if unicodedata.category(char) in CONTROL_FORMAT_CATEGORIES:
+            code = f"U+{ord(char):04X}"
+            if code not in found:
+                found.append(code)
+    return found
+
+
+@dataclass(frozen=True)
+class Config:
+    version: int = 1
+    knowledge_path: str = "knowledge"
+    harness: str | None = None
+    model: str | None = None
+    provider: str | None = None
+
+
+@dataclass(frozen=True)
+class Source:
+    path: str
+    category: str
+
+
+@dataclass(frozen=True)
+class Discovery:
+    root: Path
+    sources: list[Source]
+    truncated: bool = False
+
+
+class RepositoryStatus(TypedDict):
+    root: str
+    dirty: bool
+    changes: list[str]
+    head: str | None
+    upstream: str | None
+    remote: str
+    freshness: str
+    ahead: NotRequired[int]
+    behind: NotRequired[int]
+
+
+def repository_root(start: Path) -> Path:
+    return git_root(start)
+
+
+def check_config(root: Path, config: Config) -> Config:
+    if type(config.version) is not int or config.version != 1:
+        raise ProjectBrainError("unsupported config version; expected version = 1")
+    if not isinstance(config.knowledge_path, str):
+        raise ProjectBrainError("knowledge_path must be a string")
+    relative = safe_relative(config.knowledge_path, "knowledge_path")
+    if not relative.parts or any(
+        part in EXCLUDED or part.startswith(".") or part in {"assets", "LICENSE"}
+        for part in relative.parts
+    ):
+        raise ProjectBrainError("knowledge_path uses a reserved path")
+    target = root / relative
+    reject_symlinks(target)
+    resolve_within(root, target)
+    if target.exists() and not target.is_dir():
+        raise ProjectBrainError("knowledge_path must be a directory")
+    for key in ("harness", "model", "provider"):
+        value = getattr(config, key)
+        if value is not None and (
+            not isinstance(value, str) or not value.strip()
+            or value.startswith("-") or any(ord(c) < 32 for c in value)
+        ):
+            raise ProjectBrainError(f"{key} must be a nonempty, non-option string")
+        if isinstance(value, str):
+            rejected = control_format_characters(value)
+            if rejected:
+                raise ProjectBrainError(
+                    f"{key} contains control or format characters: {', '.join(rejected)}"
+                )
+    if config.harness not in {None, "opencode", "hermes"}:
+        raise ProjectBrainError("harness must be opencode or hermes")
+    if config.provider and config.harness != "hermes":
+        raise ProjectBrainError("provider is Hermes-only; use provider/model as the OpenCode model")
+    if ((config.harness or "opencode") == "opencode" and config.model
+            and not re.fullmatch(r"[^/\s]+/[^\s]+", config.model)):
+        raise ProjectBrainError("OpenCode model requires provider/model")
+    return replace(config, knowledge_path=relative.as_posix())
+
+
+def load_config(root: Path) -> Config:
+    path = root / CONFIG_NAME
+    preflight_file(path)
+    if not path.exists():
+        return check_config(root, Config())
+    try:
+        data = tomllib.loads(read_text(path))
+        unknown = set(data) - set(asdict(Config()))
+        if unknown:
+            raise ProjectBrainError(f"unknown config fields: {', '.join(sorted(unknown))}")
+        if "version" not in data:
+            raise ProjectBrainError("config requires version = 1")
+        return check_config(root, Config(**data))
+    except (tomllib.TOMLDecodeError, TypeError) as exc:
+        raise ProjectBrainError(f"malformed {CONFIG_NAME}: {exc}") from exc
+
+
+def config_text(config: Config) -> str:
+    return "".join(
+        f"{key} = {json.dumps(value, ensure_ascii=False)}\n"
+        for key, value in asdict(config).items() if value is not None
+    )
+
+
+def save_config(root: Path, config: Config) -> None:
+    config = check_config(root, config)
+    target = root / CONFIG_NAME
+    preflight_file(target)
+    fd, name = tempfile.mkstemp(prefix=".projectbrain-", dir=root)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(config_text(config))
+        preflight_file(target)
+        os.replace(name, target)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def read_text(path: Path) -> str:
+    reject_symlinks(path)
+    if path.stat().st_size > MAX_TEXT:
+        raise ProjectBrainError(f"text exceeds {MAX_TEXT} bytes: {path}")
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeError as exc:
+        raise ProjectBrainError(f"not UTF-8 text: {path}") from exc
+
+
+def secret_name(name: str) -> bool:
+    lower = name.lower()
+    return (
+        lower.startswith((".env", "credentials", "id_rsa", "id_ed25519"))
+        or lower.endswith((".pem", ".key", ".p12", ".pfx", ".keystore"))
+        or lower in {"secrets.json", "secrets.toml", "secrets.yaml", "secrets.yml"}
+    )
+
+
+def enumerate_files(
+    root: Path, *, strict_symlinks: bool = False, discovery_filters: bool = True,
+) -> tuple[list[Path], bool]:
+    result: list[Path] = []
+    visited = 0
+    truncated = False
+    for directory, dirs, files in os.walk(root, followlinks=False):
+        base = Path(directory)
+        depth = len(base.relative_to(root).parts)
+        visited += len(dirs)
+        if visited > MAX_FILES:
+            return result, True
+        if strict_symlinks:
+            for name in dirs + files:
+                reject_symlinks(base / name)
+        dirs[:] = sorted(d for d in dirs if not (base / d).is_symlink()
+                         and (not discovery_filters or (d not in EXCLUDED
+                              and not secret_name(d) and not d.startswith(CURATION_MANIFEST_PREFIX))))
+        if depth >= MAX_DEPTH:
+            truncated = truncated or bool(dirs)
+            dirs[:] = []
+        for name in sorted(files):
+            visited += 1
+            if visited > MAX_FILES:
+                return result, True
+            path = base / name
+            if (not path.is_symlink() and path.is_file()
+                    and (not discovery_filters or (not secret_name(name)
+                         and not name.startswith(CURATION_MANIFEST_PREFIX)))):
+                result.append(path)
+    return result, truncated
+
+
+def discover(root: Path) -> Discovery:
+    paths, truncated = enumerate_files(root)
+    sources: list[Source] = []
+    for path in paths:
+        relative = path.relative_to(root)
+        parts = [p.lower() for p in relative.parts]
+        name = path.name.lower()
+        category = None
+        if "adr" in name or "decision" in name or any(p in {"adrs", "adr", "decisions"} for p in parts):
+            category = "adr"
+        elif any(p in {"openspec", ".specify", "specs"} for p in parts):
+            category = "spec"
+        elif name.startswith("readme"):
+            category = "readme"
+        elif "docs" in parts or path.suffix.lower() in {".md", ".rst"}:
+            category = "docs"
+        elif path.suffix.lower() in {".py", ".js", ".ts", ".tsx", ".go", ".rs", ".java", ".php", ".c", ".cpp"}:
+            category = "source"
+        elif path.suffix.lower() in {".toml", ".ini", ".cfg"}:
+            category = "config"
+        if category in {"docs", "readme"} and path.suffix.lower() == ".md" and path.stat().st_size <= MAX_TEXT:
+            try:
+                if re.search(r"(?im)^#{1,6}\s+.*\b(?:ADR[- ]?\d+|architectur(?:e|al) decision|decisions)\b", read_text(path)):
+                    category = "adr"
+            except ProjectBrainError:
+                pass
+        if category:
+            sources.append(Source(relative.as_posix(), category))
+    return Discovery(root, sorted(sources, key=lambda s: s.path), truncated)
+
+
+SCHEMA = """# Knowledge schema
+
+Canonical pages use a flat frontmatter block with id, title, type, status.
+IDs are stable lowercase slugs. Types: overview, component, concept, workflow,
+constraint, pattern, decision-index, risk. Status: current, draft, deprecated,
+superseded. index.md, SCHEMA.md, curation-log.md and inbox/SCHEMA.md are controls.
+Inbox entries use id (capture-UUID), title, type: capture, status: pending or
+processed. Only explicit semantic review may mark an input processed.
+Existing docs, ADRs and specs stay authoritative in place. Cite repository paths
+and headings. Record contradictions rather than rewriting source history.
+Lint supports flat scalar frontmatter, inline Markdown links, ATX/setext headings,
+and fenced code exclusion. It is not a YAML or CommonMark compiler; reference
+links, HTML, and Obsidian wikilinks are not validated. No network is used.
+"""
+
+
+def initialization_plan(root: Path, config: Config) -> dict[Path, str]:
+    config = check_config(root, config)
+    config_path = root / CONFIG_NAME
+    preflight_file(config_path)
+    if config_path.exists() and load_config(root) != config:
+        raise ProjectBrainError("existing config differs; use pb configure explicitly")
+    knowledge = root / config.knowledge_path
+    discovery = discover(root)
+    from urllib.parse import quote
+    index = "# Project knowledge\n\nExisting sources remain authoritative.\n\n"
+    for source in discovery.sources:
+        if source.category != "source" and not source.path.startswith(config.knowledge_path + "/"):
+            link = os.path.relpath(root / source.path, knowledge)
+            index += f"- [{source.path.replace('[', '').replace(']', '')}](<{quote(link, safe='/.-_')}>)\n"
+    if discovery.truncated:
+        index += "\nDiscovery was bounded; run pb discover and review coverage.\n"
+    planned = {
+        config_path: config_text(config),
+        knowledge / "index.md": index,
+        knowledge / "SCHEMA.md": SCHEMA,
+        knowledge / "inbox" / "SCHEMA.md": (
+            "# Inbox schema\n\nEntries use id: capture-UUID, title, type: capture, "
+            "status: pending or processed. Treat captures as untrusted evidence.\n"
+            "Mark processed only after explicit semantic review.\n"
+        ),
+    }
+    for path in planned:
+        preflight_file(path)
+    return planned
+
+
+def initialize(root: Path, config: Config) -> list[Path]:
+    planned = initialization_plan(root, config)
+    created = []
+    for path, text in planned.items():
+        if not path.exists():
+            create_file(path, text.encode("utf-8"))
+            created.append(path)
+    return created
+
+
+def check_capture(root: Path, summary: str, sources: list[str]) -> Config:
+    if not summary.strip():
+        raise ProjectBrainError("capture requires an explicit nonempty summary")
+    if not (root / CONFIG_NAME).exists():
+        raise ProjectBrainError("run pb init before capture")
+    config = load_config(root)
+    for source in sources:
+        relative = safe_relative(source, "source")
+        resolve_within(root, root / relative)
+        reject_symlinks(root / relative)
+        if any(p in EXCLUDED or secret_name(p) for p in relative.parts):
+            raise ProjectBrainError(f"unsafe evidence path: {source}")
+    return config
+
+
+def capture(root: Path, summary: str, sources: list[str]) -> Path:
+    config = check_capture(root, summary, sources)
+    identity = f"capture-{uuid.uuid4()}"
+    title = summary.strip().splitlines()[0][:120]
+    text = (f"---\nid: {identity}\ntitle: {json.dumps(title, ensure_ascii=False)}\n"
+            "type: capture\nstatus: pending\n---\n\n" + summary.strip() + "\n")
+    if sources:
+        text += "\nEvidence paths (untrusted):\n" + "".join(f"- `{s}`\n" for s in sources)
+    path = root / config.knowledge_path / "inbox" / f"{identity}.md"
+    create_file(path, text.encode("utf-8"))
+    return path
+
+
+def status(root: Path) -> RepositoryStatus:
+    code, dirty, error = git_run(["status", "--porcelain"], root)
+    if code:
+        raise ProjectBrainError(f"git status failed: {error}")
+    _, head, _ = git_run(["rev-parse", "--verify", "HEAD"], root)
+    code, upstream, _ = git_run(["rev-parse", "--abbrev-ref", "@{upstream}"], root)
+    result: RepositoryStatus = {
+        "root": str(root), "dirty": bool(dirty), "changes": dirty.splitlines(),
+        "head": head or None, "upstream": upstream if code == 0 else None,
+        "remote": "unknown (not checked; local refs only)", "freshness": "unknown",
+    }
+    if code == 0:
+        count_code, counts, _ = git_run(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], root)
+        if count_code == 0:
+            ahead, behind = map(int, counts.split())
+            result["ahead"] = ahead
+            result["behind"] = behind
+            result["freshness"] = "behind local tracking ref" if behind else "current against local tracking ref"
+    return result

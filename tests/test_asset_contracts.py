@@ -1,0 +1,179 @@
+"""Contracts for the real bundled harness assets.
+
+The installer tests in ``test_projectbrain.py`` replace the asset tree with
+patched fixtures. These contracts describe what operators actually install, so
+they read the packaged files under ``projectbrain/assets`` directly.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unittest
+from pathlib import Path
+
+from projectbrain import installer
+
+ASSETS = Path(installer.ASSETS)
+CURATOR = ASSETS / "opencode" / "agents" / "project-brain-curator.md"
+COMMAND = ASSETS / "opencode" / "commands" / "curate.md"
+SKILL = ASSETS / "skills" / "project-brain" / "SKILL.md"
+LINTING = ASSETS / "skills" / "project-brain" / "references" / "linting.md"
+
+FRONTMATTER_LINE = re.compile(r"([A-Za-z0-9_.-]+):\s*(.*)")
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def normalized(text: str) -> str:
+    """Collapse whitespace so assertions ignore line wrapping."""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def paragraphs(text: str) -> list[str]:
+    return [normalized(part) for part in re.split(r"\n[ \t]*\n", text) if part.strip()]
+
+
+def scalar(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+        return str(json.loads(value))
+    if len(value) >= 2 and value.startswith("'") and value.endswith("'"):
+        return value[1:-1].replace("''", "'")
+    return value
+
+
+def frontmatter(text: str) -> dict[str, object]:
+    """Parse the flat and one-level-nested frontmatter used by the bundled assets."""
+    lines = text.splitlines()
+    assert lines and lines[0] == "---", "missing frontmatter block"
+    values: dict[str, object] = {}
+    parent: str | None = None
+    for line in lines[1:]:
+        if line == "---":
+            return values
+        if not line.strip():
+            continue
+        indented = line[:1].isspace()
+        match = FRONTMATTER_LINE.fullmatch(line.strip() if indented else line)
+        assert match, f"unsupported frontmatter line: {line!r}"
+        key, value = match.groups()
+        if indented:
+            assert parent is not None, f"nested frontmatter without a parent key: {line!r}"
+            block = values[parent]
+            assert isinstance(block, dict), f"frontmatter key {parent!r} is not a mapping"
+            block[key] = scalar(value)
+            continue
+        if value == "":
+            values[key] = {}
+            parent = key
+        else:
+            values[key] = scalar(value)
+            parent = None
+    raise AssertionError("unclosed frontmatter block")
+
+
+def curator_permission() -> dict[str, object]:
+    block = frontmatter(read(CURATOR)).get("permission")
+    assert isinstance(block, dict), "curator frontmatter has no permission mapping"
+    return block
+
+
+class BundledAssetTests(unittest.TestCase):
+    def test_contracts_read_the_real_bundle_not_a_fixture(self) -> None:
+        for relative in (
+            "skills/project-brain/SKILL.md",
+            "skills/project-brain/references/curation.md",
+            "skills/project-brain/references/ingestion.md",
+            "skills/project-brain/references/linting.md",
+            "skills/project-brain/templates/concept.md",
+            "opencode/commands/curate.md",
+            "opencode/agents/project-brain-curator.md",
+        ):
+            self.assertTrue((ASSETS / relative).is_file(), f"missing bundled asset: {relative}")
+
+    def test_skill_declares_its_name(self) -> None:
+        self.assertIn("name: project-brain", read(SKILL))
+
+
+class CuratorPermissionTests(unittest.TestCase):
+    def test_structural_and_web_denies_are_retained(self) -> None:
+        permission = curator_permission()
+        self.assertIsInstance(permission, dict)
+        for key in ("task", "question", "webfetch", "websearch"):
+            self.assertEqual(permission.get(key), "deny", f"{key} must stay denied")
+
+    def test_no_shell_or_external_directory_override(self) -> None:
+        text = read(CURATOR)
+        front = frontmatter(text)
+        permission = curator_permission()
+        for key in ("bash", "external_directory"):
+            self.assertNotIn(key, permission, f"{key} must not be overridden")
+            self.assertNotIn(key, front, f"{key} must not appear in frontmatter")
+        self.assertNotRegex(text, r"(?im)^[ \t]*(bash|external_directory)[ \t]*:")
+
+    def test_no_blanket_allow(self) -> None:
+        text = read(CURATOR)
+        permission = curator_permission()
+        for key, value in permission.items():
+            self.assertNotEqual(value, "allow", f"{key} must not be blanket-allowed")
+        self.assertNotRegex(text, r"(?im)^[ \t]*permission[ \t]*:[ \t]*allow\b")
+
+    def test_denied_tools_are_not_worked_around(self) -> None:
+        body = normalized(read(CURATOR).split("---", 2)[-1])
+        self.assertIn("Never bypass, work around, or re-request a denied", body)
+
+
+class SharedWorkflowContractTests(unittest.TestCase):
+    def test_skill_and_command_state_the_empty_inbox_rule(self) -> None:
+        for name, path in (("skill", SKILL), ("command", COMMAND)):
+            text = normalized(read(path))
+            with self.subTest(asset=name):
+                self.assertIn(
+                    "empty inbox with permitted reads or globbing of the configured inbox path",
+                    text,
+                )
+                self.assertIn("empty inbox means no work", text)
+                self.assertIn("make no edits", text)
+
+    def test_skill_and_command_state_the_blocked_validation_rule(self) -> None:
+        for name, path in (("skill", SKILL), ("command", COMMAND)):
+            text = normalized(read(path)).lower()
+            with self.subTest(asset=name):
+                self.assertIn("lint tooling is denied or unavailable", text)
+                self.assertIn("report exactly what stayed unchecked", text)
+                self.assertIn("do not fall back to a shell workaround for the denied command", text)
+                self.assertIn("do not hide the blocked validation", text)
+
+
+class LintFallbackContractTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.paragraphs = paragraphs(read(LINTING))
+
+    def fallback_paragraph(self) -> str:
+        matches = [part for part in self.paragraphs if "python -m projectbrain lint" in part]
+        self.assertEqual(len(matches), 1, "the module fallback must be stated exactly once")
+        return matches[0]
+
+    def test_module_fallback_requires_a_missing_executable(self) -> None:
+        paragraph = self.fallback_paragraph()
+        self.assertIn("pb lint --root .", paragraph)
+        self.assertIn("only when", paragraph)
+        self.assertIn("missing", paragraph)
+
+    def test_module_fallback_must_not_bypass_a_denied_command(self) -> None:
+        paragraph = self.fallback_paragraph().lower()
+        self.assertIn("never", paragraph)
+        self.assertIn("denied", paragraph)
+        self.assertIn("bypass", paragraph)
+
+    def test_lint_results_are_still_recorded(self) -> None:
+        text = normalized(read(LINTING)).lower()
+        self.assertIn("record exit status and findings", text)
+        self.assertIn("do not substitute a promise to lint", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

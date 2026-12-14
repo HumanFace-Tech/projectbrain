@@ -1,0 +1,82 @@
+# Configuration
+
+Project Brain configuration controls the Python CLI's curation invocation and knowledge path. It does not own native OpenCode or Hermes configuration.
+
+## Project configuration file
+
+`pb init` creates `.projectbrain.toml` with version 1 and the default knowledge path. A complete default file is:
+
+```toml
+version = 1
+knowledge_path = "knowledge"
+```
+
+The supported fields are:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `version` | integer | Required schema version. Only `1` is accepted. |
+| `knowledge_path` | string | Relative path to the project knowledge directory. Defaults to `knowledge`. |
+| `harness` | string | Optional CLI target: `opencode` or `hermes`. |
+| `model` | string | Optional model identifier passed to the selected harness for CLI curation. |
+| `provider` | string | Optional Hermes provider. OpenCode uses `provider/model` in `model` instead. |
+
+An OpenCode CLI configuration can look like:
+
+```toml
+version = 1
+knowledge_path = "knowledge"
+harness = "opencode"
+model = "provider/model"
+```
+
+Replace `provider/model` with the exact identifier listed by `opencode models`. The value above is a placeholder, not a working model name.
+
+A Hermes CLI configuration can look like:
+
+```toml
+version = 1
+knowledge_path = "knowledge"
+harness = "hermes"
+model = "MODEL"
+provider = "PROVIDER"
+```
+
+Replace both uppercase values with supported Hermes values. The provider setting is rejected unless `harness = "hermes"`. The model and provider are optional; when absent, the CLI uses the harness default and warns that its provider, endpoint, and cost are unknown to Project Brain.
+
+Use `pb configure` to update settings. With no flags in a terminal, it opens guided inline choices for harness default, OpenCode, or Hermes, then inherited or custom model selection. A custom model ID and an optional Hermes provider are text fields. The interface does not query or validate model catalogs. Ctrl+C or Ctrl+D cancels with exit status 130. Supply options for non-interactive updates:
+
+```sh
+pb configure --harness opencode --model provider/model
+pb configure --clear-model
+pb configure --harness hermes --provider PROVIDER --model MODEL
+```
+
+Use `pb init --knowledge-path docs/knowledge` to select a different knowledge directory before initialization. Paths must be relative, remain inside the Git repository, and cannot use reserved or hidden path components. Initialization refuses a differing existing config; use `pb configure` to change it deliberately.
+
+## CLI precedence
+
+For `pb curate`, explicit `--harness`, `--model`, and `--provider` flags override `.projectbrain.toml`. Project settings override the harness default. `--provider` is Hermes-only. OpenCode model values must have the form `provider/model`.
+
+The CLI sends the selected prompt and model choice to `opencode run --dir <repository root>` or finite `hermes chat --oneshot -q ...`. The OpenCode `--dir` argument and the inherited `PWD` both point at the repository root so the harness operates on the selected project regardless of the caller's working directory. Hermes's `--oneshot` mode is explicit because `-q` behavior can differ between TTY and non-TTY invocation. Check the current Hermes [CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands) for the installed version. Project Brain does not hold API keys, make model requests directly, inspect billing, or change native provider configuration. Configure credentials, custom endpoints, and local/LlamaSwap routing in the harness itself. Do not put credentials in `.projectbrain.toml` or committed docs.
+
+`pb install` has separate options. In a terminal without `--harness`, it shows detected destinations in an inline checkbox list; arrows move, Space toggles, and Enter continues. That menu can select multiple harnesses. Its final confirmation defaults to No. For automation, `--harness` selects one install target, `--home` sets an isolated synthetic home for testing, `--dry-run` previews without creating files, and `--yes` skips the install confirmation after selection. Keep `--home` pointed at a disposable home for installer checks. For curation, the preview itself writes no manifest. After consent and lock acquisition, the CLI creates a mode-0600 temporary JSON manifest of input paths under the repository root and removes it after the harness exits or errors. Files with the `.projectbrain-curation-` prefix are excluded from discovery and `changes`.
+
+Running `pb` with no arguments opens the inline action menu only when stdin and stdout are TTYs. Otherwise it prints help. Existing explicit commands and flags remain available for scripts; they do not require the interactive interface.
+
+## Native harness settings
+
+The OpenCode `/curate` command and Hermes `/project-brain` skill use the active harness model. They do not read `.projectbrain.toml` model/provider choices. Select the active model in the native harness and review its endpoint before native curation.
+
+Project Brain installation does not modify OpenCode permissions or Hermes tool permissions. Those are inherited from the harness runtime. Configure any approval policy, sandbox, filesystem boundary, network policy, or provider connection using the harness and operating environment's supported configuration. Restart OpenCode after installation to load its copied command, skill, and agent assets.
+
+## Installation locations and snapshots
+
+`pb install` detects the two harness executables and default profile locations. The interactive menu can install one or both targets per run; the `--harness` CLI option selects a single target:
+
+- OpenCode: `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`; `OPENCODE_CONFIG_DIR` overrides this location.
+- Hermes: `~/.hermes`; `HERMES_HOME` overrides this location.
+
+When `--home DIR` is set, the installer uses `DIR/.config/opencode` or `DIR/.hermes`, ignoring the profile environment overrides. Use this only with a disposable test directory unless you intentionally want a custom home layout.
+
+Installed files are copies, not links to the source checkout. Identical files are no-ops. If a destination already exists with different contents, install refuses to overwrite it. There is no automatic asset updater, merge, or uninstall command. Compare and back up files before doing a manual update or rollback; never remove customized files without review.

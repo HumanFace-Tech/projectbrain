@@ -1,0 +1,114 @@
+# Project Brain
+
+Project Brain creates a small, Git-owned Markdown knowledge base for a software project, including writing-only projects and empty Git repositories, and provides shared instructions for maintaining it with OpenCode or Hermes. Existing documentation, ADRs, OpenSpec, and Spec Kit stay where they are and remain authoritative.
+
+The CLI initializes the knowledge directory, records explicitly approved summaries, checks a documented subset of Markdown, and can ask the selected harness to curate project evidence. It does not manage provider credentials, modify native harness settings, commit or push changes, or synchronize repositories.
+
+## Requirements
+
+- Python 3.11 or later
+- Git
+- OpenCode or Hermes only if you want to install a harness integration or run curation
+
+Installing the package also installs Questionary 2.1.1, which provides the inline terminal prompts.
+
+## Install and start
+
+Install Project Brain into the Python environment you will use, then run `pb` from the target project's Git repository:
+
+```sh
+git clone <repository-url>
+cd <cloned-directory>
+python -m pip install .
+cd /path/to/project
+pb
+```
+
+Replace `<repository-url>`, `<cloned-directory>`, and `/path/to/project` with the toolkit URL, its cloned directory, and an existing Git repository. The default terminal interface presents an inline action menu. Use the arrow keys to choose an action; prompts stay in terminal scrollback and do not open a full-screen interface. Normal interactive use needs no command flags.
+
+The `pb` menu includes integration installation, project initialization, curator configuration, curation, approved-note capture, status inspection, and exit. It asks for a project path inside an existing Git repository for project actions. Initialization can set up an empty repository; it does not require existing source code. Capture evidence paths are optional.
+
+In a terminal, `pb install` opens a checkbox list with one status row per harness. The profile path and executable detection appear in the row description, not its label. Statuses distinguish integrations already up to date, ready to install, containing differing files, and not found. Use arrow keys to move, Space to toggle selections, and Enter to continue. The final install confirmation defaults to No when there are files to install. Setup and configuration choices use arrow-key menus, while paths and custom model IDs remain text fields. Ctrl+C or Ctrl+D cancels and exits with status 130. Without a TTY, running `pb` with no command prints help instead of opening prompts.
+
+### Install a harness integration (optional)
+
+```sh
+pb install
+```
+
+The installer reports one checkbox row per harness. `✅` marks an installation already up to date; `📦` marks a ready install with `(N files)`; `⚠️` marks `N files differ from this version`; and `⬜` means not found (manual install). A profile that cannot be inspected also gets a warning row. A fresh plan shows one grouped line per destination directory (`skills/project-brain/`, `commands/`, and `agents/`) instead of listing every file, then asks for confirmation with No as the default. An up-to-date selection prints a one-line no-op message, asks no confirmation, and writes nothing. Differing files are listed and refused without writes to that harness; other selected harnesses can still install. The installer copies the shared skill to each selected profile; OpenCode also gets `/curate` and the `project-brain-curator` agent. It never edits either harness's native configuration, providers, or permissions.
+
+Use `--harness opencode` or `--harness hermes` for non-interactive selection. Preview without writing:
+
+```sh
+pb install --harness opencode --dry-run
+```
+
+`--dry-run` previews the grouped status without writing. `pb install --harness opencode` also exits successfully without `--yes` when that profile is already up to date.
+
+An isolated fake home is useful for testing without touching your profile:
+
+```sh
+pb install --harness opencode --home /tmp/pb-fake-home --dry-run
+```
+
+See [getting started](docs/getting-started.md) for profile paths, restart steps, and safe first-run practice.
+
+### Initialize the project
+
+```sh
+pb init
+```
+
+Initialization creates `.projectbrain.toml`, `knowledge/index.md`, `knowledge/SCHEMA.md`, and `knowledge/inbox/SCHEMA.md` only when absent. It discovers existing evidence and links to it from the index. It does not synthesize knowledge or replace existing files. To use a different repository, pass `--root /path/to/project` before or after the subcommand.
+
+### Configure and preview curation
+
+Use the menu's Configure curator and Curate knowledge actions for guided setup and preview. You can also use explicit flags for scripted or repeatable commands:
+
+```sh
+pb configure --harness opencode --model provider/model
+pb curate initial
+```
+
+For OpenCode, configure the exact provider/model identifier from `opencode models`. The interactive configuration menu can select the harness and whether to inherit its active model or enter a custom model ID. It does not fetch or validate model choices. Replace `provider/model` with the exact identifier when using the CLI flag.
+
+The last command prints a preview and does not write a manifest or other curation file. Review the repository's current diff and choose a trusted endpoint/model in the harness before an expensive first curation. After consent and lock acquisition, execution creates a mode-0600 temporary JSON input manifest at the repository root. It launches the harness with a bounded prompt that refers to the manifest and bundled workflow, then removes the manifest on exit or error. Then run:
+
+```sh
+pb curate initial --run
+```
+
+The CLI asks for confirmation. `--yes` skips that prompt and is intended only when you have reviewed the command and deliberately want unattended execution. Curation edits are limited by instructions to the configured knowledge directory, but prompts are not a security sandbox. Use a disposable worktree or container when hard isolation matters.
+
+For native harness use, restart OpenCode after installation and invoke `/curate initial`. Hermes loads the shared skill as `/project-brain initial`. Native slash-command and skill invocation use the active harness model, not `.projectbrain.toml` model settings.
+
+## Typical commands
+
+```sh
+pb discover       # bounded inventory of likely project evidence
+pb status         # local worktree and tracking-ref status
+pb lint           # deterministic Markdown/schema subset
+pb capture --summary 'Approved durable finding' --source docs/design.md
+pb curate inbox   # preview pending capture reconciliation
+```
+
+These commands assume the package is installed in the active environment and run from the target repository. From a source checkout, install it with `python -m pip install .` first, or run `python -m projectbrain --root /path/to/project COMMAND` from the checkout after installing the package dependencies.
+
+Use `python -m projectbrain <command> --help` for command-specific options. CLI modes are `initial`, `inbox`, `changes`, `lint`, and `full`. `changes` means current local uncommitted, staged, and untracked changes outside the knowledge directory. It is not a commit cursor or a complete history review. Temporary curation manifests are excluded from discovery and `changes`. Scheduling, a durable queue, and background curation are not implemented.
+
+## Knowledge ownership
+
+Project knowledge lives in the project's Git repository, by default under `knowledge/`. It should synthesize and link to existing sources rather than duplicate them. Cite source paths and relevant headings. Keep proposals, accepted decisions, observed code behavior, inference, history, and unresolved conflicts distinct. A model's output is a draft to review, not an authority.
+
+Read [architecture](docs/architecture.md), [curation](docs/curation.md), [configuration](docs/configuration.md), and [security](docs/security.md) before enabling unattended workflows. [Roadmap](docs/roadmap.md) and [research](docs/research.md) separate shipped behavior from future work.
+
+For an opt-in synthetic evaluation of curator output, see [curator evaluation](docs/curator-evaluation.md). Its default mode prepares offline workspaces only; live runs require explicit opt-in and operator-controlled credentials and permissions.
+
+## Status
+
+This is an early CLI and harness-integration scaffold. The 134-test suite and an isolated wheel lifecycle test cover deterministic behavior and packaging. `tests/test_install_flow_e2e.py` drives the real terminal with pexpect against disposable profiles and is skipped when pexpect is unavailable. A local OpenCode installation and noninteractive CLI agent query have been checked, but native headless curation, end-to-end curation, and semantic accuracy have not been accepted. The native `/curate inbox` attempt was blocked by a host approval prompt. Hermes has only been checked with fake executables and homes. See the [local demo record](docs/local-demo.md) for scope and limits. Installer snapshots that differ from packaged files are not overwritten; refreshing or removing installed copies is a manual operation. There is no automatic publication, sync bridge, Obsidian vault, remote freshness check, or scheduler.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
