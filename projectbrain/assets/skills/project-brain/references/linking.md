@@ -11,6 +11,14 @@ current repository. Never use machine-specific absolute paths, `file:` URLs,
 symlink escapes, or links into another project's private tree. Avoid Obsidian-only
 wikilinks, embeds, and plugin dependencies.
 
+Claims extracted from approved raw inputs link to a sanitized source catalog
+record and its stable claim anchor. Keep the record's source ID and anchor stable
+when editing its title or summary. Keep private intake identity and content
+digests out of public catalog records and citations. A sanitized source-side
+locator is additional context, not a substitute for the catalog link. Do not link
+a canonical page to a raw transcript or quote raw text to make a citation look
+more precise.
+
 Verify file existence, filename case, and heading anchors. Encode spaces in paths
 and use specific headings for bundled decisions. Repeated headings have numeric
 suffixes; inspect the target rather than guess. Prefer stable sections and symbols
@@ -26,6 +34,9 @@ Templates intentionally have no fabricated destination links. Replace guidance
 with project facts and add only links to verified targets. Choose the destination
 before calculating relative links; do not copy paths from the installed skill
 into project pages. Remove unused sections rather than publish blank outlines.
+The [source catalog template](../templates/source-catalog.md) defines record
+fields; choose a contained project-local catalog location before linking to a
+record. Do not treat the template itself as evidence.
 
 Copy `project-index.md` to the knowledge root as `index.md` and
 `project-schema.md` as `SCHEMA.md` only for an explicitly approved new scaffold;

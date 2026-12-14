@@ -19,6 +19,10 @@ CURATOR = ASSETS / "opencode" / "agents" / "project-brain-curator.md"
 COMMAND = ASSETS / "opencode" / "commands" / "curate.md"
 SKILL = ASSETS / "skills" / "project-brain" / "SKILL.md"
 LINTING = ASSETS / "skills" / "project-brain" / "references" / "linting.md"
+INGESTION = ASSETS / "skills" / "project-brain" / "references" / "ingestion.md"
+PROVENANCE = ASSETS / "skills" / "project-brain" / "references" / "provenance.md"
+LINKING = ASSETS / "skills" / "project-brain" / "references" / "linking.md"
+SOURCE_CATALOG = ASSETS / "skills" / "project-brain" / "templates" / "source-catalog.md"
 
 FRONTMATTER_LINE = re.compile(r"([A-Za-z0-9_.-]+):\s*(.*)")
 
@@ -87,8 +91,11 @@ class BundledAssetTests(unittest.TestCase):
             "skills/project-brain/SKILL.md",
             "skills/project-brain/references/curation.md",
             "skills/project-brain/references/ingestion.md",
+            "skills/project-brain/references/provenance.md",
+            "skills/project-brain/references/linking.md",
             "skills/project-brain/references/linting.md",
             "skills/project-brain/templates/concept.md",
+            "skills/project-brain/templates/source-catalog.md",
             "opencode/commands/curate.md",
             "opencode/agents/project-brain-curator.md",
         ):
@@ -173,6 +180,53 @@ class LintFallbackContractTests(unittest.TestCase):
         text = normalized(read(LINTING)).lower()
         self.assertIn("record exit status and findings", text)
         self.assertIn("do not substitute a promise to lint", text)
+
+
+class SourceCatalogContractTests(unittest.TestCase):
+    def test_template_defines_versioned_sanitized_records(self) -> None:
+        text = normalized(read(SOURCE_CATALOG)).lower()
+        for field in ("id:", "kind:", "date:", "participants:", "summary:", "status:"):
+            with self.subTest(field=field):
+                self.assertIn(field, text)
+        self.assertIn("one sanitized record for reviewed evidence", text)
+        self.assertIn("participants: unknown", text)
+        self.assertIn("sanitized-stable-catalog-id", text)
+        self.assertIn("keep intake identity, content digests, and version transitions in private lifecycle state", text)
+        self.assertNotIn("digest:", text)
+        self.assertNotIn("stable-intake-id", text)
+
+    def test_claim_anchors_and_evidence_reconciliation_are_defined(self) -> None:
+        catalog = normalized(read(SOURCE_CATALOG)).lower()
+        ingestion = normalized(read(INGESTION)).lower()
+        provenance = normalized(read(PROVENANCE)).lower()
+        for text, phrase in (
+            (catalog, "stable, record-local heading"),
+            (catalog, "keep contradictory claims as separate anchored claims"),
+            (catalog, "verified newer evidence covers the same scope"),
+            (ingestion, "do not use line numbers"),
+            (ingestion, "do not use a duplicate summary as independent confirmation"),
+            (provenance, "mark an earlier claim stale only when verified newer evidence"),
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_catalog_guidance_rejects_raw_text_and_fabricated_provenance(self) -> None:
+        catalog = normalized(read(SOURCE_CATALOG)).lower()
+        ingestion = normalized(read(INGESTION)).lower()
+        provenance = normalized(read(PROVENANCE)).lower()
+        linking = normalized(read(LINKING)).lower()
+        for text, phrase in (
+            (catalog, "do not include intake identifiers, content digests, raw paths"),
+            (provenance, "do not fill missing provenance with plausible dates"),
+            (ingestion, "omit transcript text, quotations, private details"),
+            (provenance, "this guidance does not prove that every record is free of verbatim source text"),
+            (linking, "keep private intake identity and content digests out of public catalog records and citations"),
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertIn("unknown participants remain unknown", ingestion)
+        self.assertIn("do not guess participants", provenance)
+        self.assertIn("private lifecycle metadata establishes identity", ingestion)
 
 
 if __name__ == "__main__":
