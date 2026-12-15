@@ -1,0 +1,13 @@
+Approved session summary
+=========================
+
+Decision accepted: the field notes are published every other Friday, in English.
+The publication day is Friday and the language is English.
+
+Status: this decision is a plan. The publishing workflow has not been
+implemented, and no publishing code, build pipeline, or scheduled delivery
+exists in this project.
+
+Remaining questions: how older notes are archived after publication.
+
+Approved for retention as durable project knowledge.

@@ -1,0 +1,7 @@
+Approved session summary, 2026-01-04
+===================================
+
+Decision accepted: the readings are archived after 90 days, so the archive keeps
+a longer window for the volunteer group.
+
+Approved for retention as durable project knowledge.

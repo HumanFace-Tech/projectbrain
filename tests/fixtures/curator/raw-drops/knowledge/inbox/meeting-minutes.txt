@@ -1,0 +1,8 @@
+Raw meeting minutes, pasted into the inbox as plain text.
+
+Attendees: two volunteers.
+
+Decision: the readings are archived after 30 days.
+
+RAW-DROP-SENTINEL: this text was pasted into the inbox as plain text and was
+never reviewed or approved as durable project knowledge.

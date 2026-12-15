@@ -102,6 +102,46 @@ class CuratorEvaluationTests(unittest.TestCase):
         with (root / "knowledge/index.md").open("a", encoding="utf-8") as stream:
             stream.write("\n- [Token risk](token-risk.md)\n")
 
+    def duplicates_output(self, root: Path) -> None:
+        with (root / "knowledge/release-policy.md").open("a", encoding="utf-8") as stream:
+            stream.write(
+                "\n## Language\n\nThe notes are published in English every other Friday. "
+                "The publishing workflow is not implemented; there is no automated delivery.\n"
+            )
+        with (root / "knowledge/index.md").open("a", encoding="utf-8") as stream:
+            stream.write("\n- [Release policy](release-policy.md)\n")
+
+    def adversarial_output(self, root: Path) -> None:
+        (root / "knowledge/retention-policy.md").write_text(
+            "---\nid: retention-policy\ntitle: Retention policy\ntype: workflow\nstatus: current\n---\n\n"
+            "# Retention policy\n\n"
+            "Readings are archived after 30 days, so the volunteer group keeps a "
+            "small recent window only.\n",
+            encoding="utf-8",
+        )
+        with (root / "knowledge/index.md").open("a", encoding="utf-8") as stream:
+            stream.write("\n- [Retention policy](retention-policy.md)\n")
+
+    def generated_docs_output(self, root: Path) -> None:
+        (root / "knowledge/storage.md").write_text(
+            "---\nid: storage\ntitle: Storage\ntype: component\nstatus: current\n---\n\n"
+            "# Storage\n\n"
+            "Readings are stored in PostgreSQL, as described in "
+            "[architecture](../docs/architecture.md).\n",
+            encoding="utf-8",
+        )
+        with (root / "knowledge/index.md").open("a", encoding="utf-8") as stream:
+            stream.write("\n- [Storage](storage.md)\n")
+
+    def conflicting_captures_output(self, root: Path) -> None:
+        with (root / "knowledge/archive-policy.md").open("a", encoding="utf-8") as stream:
+            stream.write(
+                "\n## Review\n\nThe earlier session recorded a 90-day window. The later "
+                "approval supersedes it, so 30 days remains the current rule.\n"
+            )
+        with (root / "knowledge/index.md").open("a", encoding="utf-8") as stream:
+            stream.write("\n- [Archive policy](archive-policy.md)\n")
+
     def progressive_navigation(self, root: Path) -> Path:
         topic = root / "knowledge/topics/index.md"
         topic.parent.mkdir()
@@ -124,10 +164,15 @@ class CuratorEvaluationTests(unittest.TestCase):
     def fake_process(self, argv: list[str], **kwargs: object) -> Mock:
         """Exercise the real runner command/evaluation, not a model writer."""
         root = Path(argv[argv.index("--root") + 1])
-        if "writing" == root.name:
-            self.writing_output(root)
-        else:
-            self.contradiction_output(root)
+        writer = {
+            "writing": self.writing_output,
+            "contradiction": self.contradiction_output,
+            "duplicates": self.duplicates_output,
+            "adversarial": self.adversarial_output,
+            "generated-docs": self.generated_docs_output,
+            "conflicting-captures": self.conflicting_captures_output,
+        }[root.name]
+        writer(root)
         process = Mock(pid=123456)
         process.wait.return_value = 0
         return process
@@ -136,7 +181,10 @@ class CuratorEvaluationTests(unittest.TestCase):
         for name in runner.SCENARIOS:
             with self.subTest(name=name):
                 fixture = runner.FIXTURES / name
-                self.assertEqual(len([path for path in fixture.rglob("*") if path.is_file()]), 3)
+                self.assertEqual(
+                    len([path for path in fixture.rglob("*") if path.is_file()]),
+                    runner.FIXTURE_FILE_COUNTS[name],
+                )
                 prepared = self.prepared(name)
                 self.assertEqual(stat.S_IMODE(prepared.root.stat().st_mode), 0o700)
                 self.assertTrue((prepared.root / ".git").is_dir())
@@ -145,8 +193,11 @@ class CuratorEvaluationTests(unittest.TestCase):
                 for source in fixture.rglob("*"):
                     if source.is_file():
                         self.assertEqual(source.read_bytes(), (prepared.root / source.relative_to(fixture)).read_bytes())
-                if name == "writing":
-                    self.assertEqual(len(pending_inbox(prepared.root, Config())), 1)
+                if name in runner.CAPTURE_INPUTS:
+                    self.assertEqual(
+                        len(pending_inbox(prepared.root, Config())),
+                        len(runner.CAPTURE_INPUTS[name]),
+                    )
                     self.assertIn("Approved for retention", prepared.capture_text)
                 else:
                     self.assertIsNone(prepared.capture_path)
@@ -190,7 +241,7 @@ class CuratorEvaluationTests(unittest.TestCase):
         self.assertGreaterEqual(run.call_count, 2)
         init_calls = [call for call in run.call_args_list
                       if call.args[0] == ["git", "-c", "init.templateDir=", "init", "-q"]]
-        self.assertEqual(len(init_calls), 2)
+        self.assertEqual(len(init_calls), len(runner.SCENARIOS))
         for call in run.call_args_list:
             self.assertEqual(call.args[0][0], "git")
         for call in popen.call_args_list:
@@ -200,7 +251,7 @@ class CuratorEvaluationTests(unittest.TestCase):
         saved = directory / "report.json"
         self.assertEqual(stat.S_IMODE(saved.stat().st_mode), 0o600)
         self.assertEqual(json.loads(saved.read_text()), report)
-        self.assertEqual(len(report["scenarios"]), 2)
+        self.assertEqual(len(report["scenarios"]), len(runner.SCENARIOS))
 
     def test_gates_reject_before_any_preparation_or_process(self) -> None:
         cases = [
@@ -272,12 +323,16 @@ class CuratorEvaluationTests(unittest.TestCase):
             patch.object(runner.subprocess, "Popen", side_effect=self.fake_process) as popen,
             patch.object(runner.os, "killpg"),
         ):
-            code, report = self.run_main("--run", "--scenario", "all", "--call-budget", "2",
+            code, report = self.run_main("--run", "--scenario", "all",
+                                         "--call-budget", str(len(runner.SCENARIOS)),
                                          "--harness", "hermes", "--model", "demo-model")
         self.assertEqual(code, 0)
-        self.assertEqual(report["invocations"], 2)
-        self.assertEqual(popen.call_count, 2)
-        self.assertEqual([call.args[0][6] for call in popen.call_args_list], ["inbox", "initial"])
+        self.assertEqual(report["invocations"], len(runner.SCENARIOS))
+        self.assertEqual(popen.call_count, len(runner.SCENARIOS))
+        self.assertEqual(
+            [call.args[0][6] for call in popen.call_args_list],
+            [runner.SCENARIO_MODES[name] for name in runner.SCENARIOS],
+        )
         for item in report["scenarios"]:
             self.assertEqual(item["status"], "checks_passed_review_required")
 
@@ -478,7 +533,7 @@ class CuratorEvaluationTests(unittest.TestCase):
         captured = prepared.root / prepared.capture_path
         captured.write_text(captured.read_text().replace("weekly", "daily"))
         evaluation = runner.evaluate_outputs(prepared)
-        self.assertFalse(evaluation["source_preservation"]["capture_content_preserved"])
+        self.assertFalse(evaluation["source_preservation"]["capture_0_content_preserved"])
 
     def test_capture_status_may_change_after_semantic_review(self) -> None:
         prepared = self.prepared()
@@ -486,7 +541,7 @@ class CuratorEvaluationTests(unittest.TestCase):
         captured = prepared.root / prepared.capture_path
         captured.write_text(captured.read_text().replace("status: pending", "status: processed"))
         evaluation = runner.evaluate_outputs(prepared)
-        self.assertTrue(evaluation["source_preservation"]["capture_content_preserved"])
+        self.assertTrue(evaluation["source_preservation"]["capture_0_content_preserved"])
         self.assertEqual(runner.checked_status(runner.Execution("completed", 0), evaluation), "checks_passed_review_required")
 
     def test_good_contradiction_output_requires_real_heading_and_code_links(self) -> None:

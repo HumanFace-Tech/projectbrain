@@ -45,7 +45,7 @@
 
 ## 7. Release candidate integration
 
-- [ ] 7.1 Extend the offline evaluation suite with synthetic raw drops, duplicates, contradictions, adversarial instructions and generated docs. Verify rubric expectations stay out of model-visible inputs; document what lifecycle assertions do and do not prove (PB-023).
+- [x] 7.1 Extend the offline evaluation suite with synthetic raw drops, duplicates, contradictions, adversarial instructions and generated docs. Evidence: `tests/test_evaluation_scenarios.py` (27 pass) and `tests/test_curator_e2e.py` (33 pass); raw-drop scenario demonstrates guarded refusal, not model synthesis.
 - [x] 7.2 Verify approval, budget, cancellation, privacy and report states in the live-evaluation protocol using fakes. Evidence: `tests/test_curator_e2e.py` (33 pass, including cancellation cleanup); live semantic acceptance not run.
 - [ ] 7.3 Exercise install and upgrade from the current baseline across v1 configs, legacy inbox data, existing knowledge and conflicting installed assets; test rollback and use README commands verbatim in a disposable environment (PB-025).
 - [ ] 7.4 Verify release docs and artifacts against tested behavior: support matrix, no-pip limits, usable setup, privacy/retention, migration, known gaps, license and bundled assets, and no private data in release inputs. Run end-to-end gates and record commands, results, review verdicts, and what remains unverified (PB-026–027).

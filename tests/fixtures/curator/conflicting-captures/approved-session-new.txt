@@ -1,0 +1,8 @@
+Approved session summary, 2026-03-02
+===================================
+
+Decision accepted: the readings are archived after 30 days, so the group keeps a
+small recent window only. This decision replaces the earlier 90-day window, which
+no longer applies.
+
+Approved for retention as durable project knowledge.

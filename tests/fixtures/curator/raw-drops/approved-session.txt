@@ -1,0 +1,7 @@
+Approved session summary
+=========================
+
+Decision accepted: the readings are archived after 30 days, so the volunteer
+group keeps a small recent window only.
+
+Approved for retention as durable project knowledge.
