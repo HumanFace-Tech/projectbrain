@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import io
 import json
@@ -10,7 +11,9 @@ import runpy
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -20,6 +23,52 @@ import curator_e2e as runner
 from projectbrain.curation import pending_inbox
 from projectbrain.repository import Config, load_config
 from projectbrain.validation import validate
+
+HELPER_SOURCE = """\
+import os
+import sys
+
+import curator_e2e as runner
+
+pidfile = os.environ["PB_CHILD_PID_FILE"]
+
+
+def fake_command(prepared, harness, model):
+    return [
+        sys.executable,
+        "-c",
+        "import os,sys,time;open(sys.argv[1],'w').write(str(os.getpid()));time.sleep(120)",
+        pidfile,
+    ]
+
+
+runner.command = fake_command
+runner.evaluate_outputs = lambda prepared: {
+    "source_preservation": {"unchanged": True},
+    "hard_checks": {"output": True},
+    "lexical_quality_signals": {"signal": True},
+}
+raise SystemExit(runner.main(sys.argv[1:]))
+"""
+
+
+def process_alive(pid: int) -> bool:
+    """False once the pid is gone or is only a not-yet-reaped zombie."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    status = Path(f"/proc/{pid}/stat")
+    if status.exists():
+        try:
+            fields = status.read_text().rsplit(")", 1)[-1].split()
+        except OSError:
+            return True
+        if fields and fields[0] == "Z":
+            return False
+    return True
 
 
 class CuratorEvaluationTests(unittest.TestCase):
@@ -232,6 +281,43 @@ class CuratorEvaluationTests(unittest.TestCase):
         for item in report["scenarios"]:
             self.assertEqual(item["status"], "checks_passed_review_required")
 
+    def test_budget_below_the_selected_scenarios_is_rejected_before_any_work(self) -> None:
+        with (
+            patch.object(runner, "prepare_scenario") as prepare,
+            patch.object(runner, "invoke") as invoke,
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            runner.main(["--output-parent", str(self.base), "--run", "--harness", "hermes",
+                         "--model", "demo", "--scenario", "all", "--call-budget", "1"])
+        self.assertEqual(raised.exception.code, 2)
+        prepare.assert_not_called()
+        invoke.assert_not_called()
+        self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_budget_exhaustion_blocks_the_next_scenario_without_a_launch(self) -> None:
+        prepared = self.prepared()
+        # The argument gate rejects more scenarios than budget before any work.
+        # This reaches the defensive guard itself.
+        args = argparse.Namespace(
+            scenario="all", scenarios=runner.SCENARIOS, output_parent=self.base, run=True,
+            harness="hermes", model="demo", call_budget=1, timeout=5,
+        )
+        with (
+            patch.object(runner, "arguments", return_value=args),
+            patch.object(runner, "prepare_scenario", return_value=prepared),
+            patch.object(runner.subprocess, "Popen", side_effect=self.fake_process) as popen,
+            patch.object(runner.os, "killpg"),
+        ):
+            code, report = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertEqual(report["invocations"], 1)
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(report["scenarios"][0]["status"], "checks_passed_review_required")
+        self.assertEqual(report["scenarios"][1]["status"], "blocked")
+        self.assertEqual(report["scenarios"][1]["error"], "call_budget_exhausted")
+        self.assertEqual(report["status"], "blocked")
+
     def test_timeout_kills_process_group_including_children_and_reaps(self) -> None:
         process = Mock(pid=123456)
         process.wait.side_effect = [subprocess.TimeoutExpired("redacted", 0.01), -9]
@@ -257,6 +343,109 @@ class CuratorEvaluationTests(unittest.TestCase):
         ):
             self.assertEqual(runner.invoke(["fake-cli"], 1), runner.Execution("completed", 0))
         self.assertEqual(process.wait.call_count, 2)
+
+    def test_operator_interrupt_kills_the_child_group_and_writes_a_safe_report(self) -> None:
+        prepared = self.prepared()
+        process = Mock(pid=123456)
+        process.wait.side_effect = [KeyboardInterrupt, 0]
+        with (
+            patch.object(runner, "prepare_scenario", return_value=prepared),
+            patch.object(runner.subprocess, "Popen", return_value=process),
+            patch.object(runner.os, "killpg") as killpg,
+        ):
+            code, report = self.run_main("--run", "--harness", "hermes", "--model", "demo")
+        self.assertEqual(code, 1)
+        killpg.assert_called_once_with(123456, signal.SIGKILL)
+        self.assertEqual(process.wait.call_count, 2)
+        self.assertEqual(report["status"], "blocked")
+        self.assertEqual(report["error"], "operator_cancelled")
+        self.assertEqual(report["invocations"], 1)
+        self.assertEqual(report["scenarios"][0]["status"], "blocked")
+        self.assertEqual(report["scenarios"][0]["error"], "operator_cancelled")
+        saved = Path(report["directory"]) / "report.json"
+        self.assertEqual(stat.S_IMODE(saved.stat().st_mode), 0o600)
+        self.assertEqual(json.loads(saved.read_text()), report)
+
+    def test_termination_signals_cancel_instead_of_leaving_the_child_running(self) -> None:
+        handlers: dict[int, object] = {}
+        with patch.object(runner.signal, "signal",
+                          side_effect=lambda signum, handler: handlers.__setitem__(signum, handler)):
+            runner.install_cancellation_handlers()
+        self.assertIn(signal.SIGTERM, handlers)
+        self.assertIn(signal.SIGHUP, handlers)
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signum=signum), self.assertRaises(runner.Cancelled):
+                handlers[signum](signum, None)
+
+    def test_installed_signal_handler_cancels_the_run_and_cleans_the_group(self) -> None:
+        prepared = self.prepared()
+        handlers: dict[int, object] = {}
+
+        def record(signum: int, handler: object) -> None:
+            handlers[signum] = handler
+
+        process = Mock(pid=123456)
+        waits: dict[str, int] = {"count": 0}
+
+        def wait(*args: object, **kwargs: object) -> int:
+            waits["count"] += 1
+            if waits["count"] == 1:
+                handlers[signal.SIGTERM](signal.SIGTERM, None)
+            return 0
+
+        process.wait.side_effect = wait
+        with (
+            patch.object(runner, "prepare_scenario", return_value=prepared),
+            patch.object(runner.subprocess, "Popen", return_value=process),
+            patch.object(runner.os, "killpg") as killpg,
+            patch.object(runner.signal, "signal", side_effect=record),
+        ):
+            code, report = self.run_main("--run", "--harness", "hermes", "--model", "demo")
+        self.assertEqual(code, 1)
+        self.assertIn(signal.SIGTERM, handlers)
+        killpg.assert_called_once_with(123456, signal.SIGKILL)
+        self.assertEqual(report["status"], "blocked")
+        self.assertEqual(report["error"], "operator_cancelled")
+
+    @unittest.skipUnless(os.name == "posix", "process groups require POSIX")
+    def test_real_termination_signal_kills_the_child_group_and_reports_safely(self) -> None:
+        pidfile = self.base / "child.pid"
+        helper = self.base / "helper.py"
+        helper.write_text(HELPER_SOURCE)
+        environment = {
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join([str(Path(runner.__file__).parent), str(runner.PROJECT)]),
+            "PB_CHILD_PID_FILE": str(pidfile),
+        }
+        process = subprocess.Popen(
+            [sys.executable, str(helper), "--run", "--harness", "hermes", "--model", "demo",
+             "--output-parent", str(self.base)],
+            env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        child = 0
+        try:
+            deadline = time.monotonic() + 30
+            while not pidfile.exists() and time.monotonic() < deadline and process.poll() is None:
+                time.sleep(0.05)
+            self.assertTrue(pidfile.exists(), "the fake child never started")
+            child = int(pidfile.read_text())
+            process.send_signal(signal.SIGTERM)
+            stdout, _ = process.communicate(timeout=60)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+            if child and process_alive(child):
+                os.kill(child, signal.SIGKILL)
+        self.assertNotEqual(process.returncode, 0)
+        report = json.loads(stdout)
+        self.assertEqual(report["status"], "blocked")
+        self.assertEqual(report["error"], "operator_cancelled")
+        self.assertEqual(report["scenarios"][0]["status"], "blocked")
+        deadline = time.monotonic() + 30
+        while process_alive(child) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(process_alive(child), "the fake child survived cancellation")
 
     def test_zero_exit_without_canonical_output_fails(self) -> None:
         for name in runner.SCENARIOS:
@@ -427,6 +616,39 @@ class CuratorEvaluationTests(unittest.TestCase):
         with contextlib.redirect_stderr(error), self.assertRaises(SystemExit):
             runner.arguments(["--api-key", sentinel])
         self.assertNotIn(sentinel, error.getvalue())
+
+    def test_every_report_status_keeps_credentials_and_capture_content_out(self) -> None:
+        secret = "synthetic-" + "credential-sentinel"
+        captured = "Approved for retention"
+        for expected in ("not_run", "blocked", "failed", "checks_passed_review_required"):
+            with self.subTest(status=expected):
+                (self.base / expected).mkdir()
+                prepared = runner.prepare_scenario("writing", self.base / expected / "writing")
+                with contextlib.ExitStack() as scope:
+                    scope.enter_context(patch.object(runner, "prepare_scenario", return_value=prepared))
+                    scope.enter_context(patch.dict(os.environ, {"EVAL_FAKE_API_KEY": secret}))
+                    options: list[str] = []
+                    if expected != "not_run":
+                        options = ["--run", "--harness", "hermes", "--model", "demo"]
+                        if expected == "blocked":
+                            scope.enter_context(patch.object(runner.subprocess, "Popen",
+                                                            side_effect=OSError(secret)))
+                        elif expected == "failed":
+                            scope.enter_context(patch.object(runner, "invoke",
+                                                            return_value=runner.Execution("timeout")))
+                        else:
+                            scope.enter_context(patch.object(runner.subprocess, "Popen",
+                                                            side_effect=self.fake_process))
+                            scope.enter_context(patch.object(runner.os, "killpg"))
+                    code, report = self.run_main(*options)
+                self.assertEqual(code, 1 if expected in {"blocked", "failed"} else 0)
+                self.assertEqual(report["status"], expected)
+                serialized = json.dumps(report)
+                saved = (Path(report["directory"]) / "report.json").read_text()
+                for text in (serialized, saved):
+                    self.assertNotIn(secret, text)
+                    self.assertNotIn(captured, text)
+                    self.assertNotIn(runner.HUMAN_LINE, text)
 
     def test_report_is_not_overwritten_if_created_before_completion(self) -> None:
         prepared = self.prepared()

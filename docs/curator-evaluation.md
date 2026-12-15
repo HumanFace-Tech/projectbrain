@@ -29,6 +29,22 @@ The runner creates a new mode-0700 directory named `pb-curator-*` and a fresh Gi
 
 The verified offline run prepared both scenarios at `<scratch-dir>`. Its `report.json` records `not_run` and zero invocations, so it verifies preparation only. The driver also passed 112 unit tests (86 existing tests and 26 evaluation tests), the wheel lifecycle test, Ruff checks for `projectbrain` and `tests`, and strict mypy for production code. Run these checks from the project test environment with the package dependencies installed. A bare Python environment without runtime dependencies such as Questionary cannot run the full suite. These results do not include a live model evaluation or semantic assessment.
 
+## Verify the protocol with fakes
+
+`tests/test_curator_e2e.py` checks the protocol states below without a harness, model or profile call. It uses the real preparation, command construction and report code with fake processes.
+
+| State | What the fake check proves |
+| --- | --- |
+| Approval | A missing `--run`, harness or model, an invalid model ID, or a budget below the selected scenario count is rejected with exit code 2 before any workspace, directory or process exists. |
+| Budget | `--call-budget` is a total cap across the selected scenarios. A scenario without a slot is reported as `call_budget_exhausted` and is never launched. A failed or cancelled launch still consumes its slot, and nothing is retried. |
+| Cancellation | `SIGINT`, `SIGTERM` and `SIGHUP` stop the run, kill the whole child process group and reap it. The report is still written. |
+| Privacy | No report status carries credentials, captured content or exception text. |
+| Report states | `not_run`, `blocked`, `failed` and `checks_passed_review_required` are each reachable, the saved `report.json` stays mode 0600, and the exit code matches the report status. |
+
+These checks prove protocol mechanics, not curator quality. The live acceptance run for this protocol is **not run**: no operator approval for a live model call is recorded for it, so it stays unverified rather than approximated by fakes.
+
+The offline evidence for this state is `python -m unittest discover -s tests -p 'test_curator_e2e.py' -v` (33 tests), `python -m unittest discover -s tests -v` (375 tests in the same tree), `ruff check projectbrain tests` and `git diff --check`. No harness, model, profile or network call is part of them.
+
 ## Run one or both live scenarios
 
 Only run this when the operator is ready to make a model call through a trusted endpoint and an already configured native harness. Review `tests/fixtures/curator/writing/` first; each live invocation creates a new workspace and cannot reuse a prepared one. Then choose the model. An existing OpenCode profile can supply its configured credentials; no new key is needed if that profile already has access. If the testing tool supplies credentials through the native provider environment instead, configure them there. Never paste credentials into CLI arguments, chat, Git, or configuration templates.
@@ -70,6 +86,8 @@ The runner returns these scenario statuses:
 | `blocked` | Launch, preparation, or another bounded execution step could not proceed. A generic nonzero harness exit is also `blocked`; because raw logs are discarded, the runner cannot identify its cause. |
 | `failed` | Execution timed out or the output failed a preservation, structural, or lexical check. |
 | `checks_passed_review_required` | The process completed and all implemented checks passed. A person still needs to inspect the actual Markdown against the rubric. |
+
+A blocked scenario carries an `error` key with one fixed value: `call_budget_exhausted`, `operator_cancelled` or `preparation_or_execution_failed`. The report itself adds `operator_cancelled` when the operator stopped the run, and `report_write_failed` when the report could not be written. These values describe the protocol state only; they never contain subprocess output, exception text or credentials.
 
 After the writing-only run, open the report and the actual Markdown in its workspace. Compare every claim with the fixtures. Check that the newsletter cadence remains a plan, not implemented automation; that the human-authored audience line and capture meaning remain intact; and that citations point to supporting evidence. Check for duplicate pages and index reachability, readable synthesis, unsupported claims, and keyword stuffing. For a later contradiction run, verify the distinction between the accepted local-validation ADR and the code's injected remote-validation transport, without claiming that a real network request happened. A zero exit code or clean lint does not prove semantic quality.
 

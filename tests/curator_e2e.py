@@ -69,6 +69,30 @@ class Execution:
     returncode: int | None = None
 
 
+class Cancelled(BaseException):
+    """Operator cancellation of a bounded evaluation run."""
+
+
+def _cancel(signum: int, frame: object) -> None:
+    raise Cancelled()
+
+
+def install_cancellation_handlers() -> None:
+    """Turn termination signals into cooperative cancellation.
+
+    SIGINT already raises KeyboardInterrupt. SIGTERM and SIGHUP would kill the
+    runner outright and leave the harness child running, so they raise instead
+    and let the child process group be cleaned up.
+    """
+    for signum in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+        if signum is None:
+            continue
+        try:
+            signal.signal(signum, _cancel)
+        except (OSError, ValueError):
+            pass
+
+
 def child_environment() -> dict[str, str]:
     # Do not let ambient Git redirects point a disposable operation at real data.
     # Native harness credentials, HOME and provider/permission settings survive.
@@ -317,6 +341,7 @@ def arguments(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = arguments(argv)  # All consent/budget gates precede any work or subprocess.
+    install_cancellation_handlers()
     try:
         directory = Path(tempfile.mkdtemp(prefix="pb-curator-", dir=args.output_parent))
     except OSError:
@@ -330,27 +355,41 @@ def main(argv: list[str] | None = None) -> int:
         "warning": "No semantic pass. The budget limits curation invocations, not provider API calls or token cost. Credentials and permissions are inherited; disposable directories are not sandboxes. Raw subprocess output is discarded.",
     }
     calls = 0
-    for name in args.scenarios:
-        item: dict[str, object] = {"scenario": name, "workspace": str(directory / name), "status": "not_run"}
-        results.append(item)
-        try:
-            prepared = prepare_scenario(name, directory / name)
-            item["baseline_file_count"] = len(prepared.baseline)
-            if args.run:
-                # Increment before launch, even failed starts consume a slot.
-                if calls >= args.call_budget:
-                    item.update(status="blocked", error="call_budget_exhausted")
-                    continue
-                calls += 1
-                execution = invoke(command(prepared, args.harness, args.model), args.timeout)
-                evaluation = evaluate_outputs(prepared)
-                item.update(execution={"outcome": execution.outcome, "returncode": execution.returncode},
-                            evaluation=evaluation, status=checked_status(execution, evaluation))
-        except (OSError, ValueError, ProjectBrainError, subprocess.SubprocessError):
-            item.update(status="blocked", error="preparation_or_execution_failed")
+    cancelled = False
+    try:
+        for name in args.scenarios:
+            item: dict[str, object] = {"scenario": name, "workspace": str(directory / name), "status": "not_run"}
+            results.append(item)
+            try:
+                prepared = prepare_scenario(name, directory / name)
+                item["baseline_file_count"] = len(prepared.baseline)
+                if args.run:
+                    # Increment before launch, even failed starts consume a slot.
+                    if calls >= args.call_budget:
+                        item.update(status="blocked", error="call_budget_exhausted")
+                        continue
+                    calls += 1
+                    execution = invoke(command(prepared, args.harness, args.model), args.timeout)
+                    evaluation = evaluate_outputs(prepared)
+                    item.update(execution={"outcome": execution.outcome, "returncode": execution.returncode},
+                                evaluation=evaluation, status=checked_status(execution, evaluation))
+            except (OSError, ValueError, ProjectBrainError, subprocess.SubprocessError):
+                item.update(status="blocked", error="preparation_or_execution_failed")
+    except (KeyboardInterrupt, Cancelled):
+        # invoke() already killed the child process group; record a safe state.
+        cancelled = True
+        for item in results:
+            if item["status"] == "not_run":
+                item.update(status="blocked", error="operator_cancelled")
+    if cancelled:
+        for name in args.scenarios[len(results):]:
+            results.append({"scenario": name, "workspace": str(directory / name),
+                            "status": "blocked", "error": "operator_cancelled"})
     report["invocations"] = calls
     statuses = {item["status"] for item in results}
     report["status"] = next(value for value in ("failed", "blocked", "not_run", "checks_passed_review_required") if value in statuses)
+    if cancelled:
+        report.update(status="blocked", error="operator_cancelled")
     try:
         # Exclusive creation also refuses any pre-existing model-created report.
         fd = os.open(directory / "report.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
