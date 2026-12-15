@@ -1,0 +1,8 @@
+# Runtime dependencies embedded in the no-user-pip PEX artifact.
+#
+# These versions satisfy the declared dependencies of the Project Brain wheel
+# (`questionary==2.1.1`, `prompt_toolkit>=3.0.29,<4`) and are pinned here so
+# the artifact bytes do not depend on what an index serves later.
+prompt_toolkit==3.0.51 --hash=sha256:52742911fde84e2d423e2f9a4cf1de7d7ac4e51958f648d9540e0fb8db077b07
+questionary==2.1.1 --hash=sha256:a51af13f345f1cdea62347589fbb6df3b290306ab8930713bfae4d475a7d4a59
+wcwidth==0.2.13 --hash=sha256:3da69048e4540d84af32131829ff948f1e022c1c6bdb8d6102117aac784f6859

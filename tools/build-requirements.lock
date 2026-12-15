@@ -1,0 +1,11 @@
+# Build tools for the no-user-pip PEX artifact.
+#
+# Every entry is pinned to an exact version and an exact wheel hash. The
+# `pex` pin is the CPython <= 3.11 wheel, so the artifact is built with
+# CPython 3.11 only. `tools/build_pex.py` refuses any other interpreter.
+build==1.2.2.post1 --hash=sha256:1d61c0887fa860c01971625baae8bdd338e517b836a2f70dd1f7aa3a6b2fc5b5
+packaging==24.2 --hash=sha256:09abb1bccd265c01f4a3aa3f7a7db064b36514d2cba19a2f694fe6150451a759
+pex==2.108.1 --hash=sha256:2e8f8536247d518ff1cf78c385de0aa31441d5ace658535b6f2e4f5e36b0f4ab
+pyproject_hooks==1.2.0 --hash=sha256:9e5c6bfa8dcc30091c74b0cf803c81fdd29d94f01992a7707bc97babb1141913
+setuptools==75.6.0 --hash=sha256:ce74b49e8f7110f9bf04883b730f4765b774ef3ef28f722cce7c273d253aaf7d
+wheel==0.45.1 --hash=sha256:708e7481cc80179af0e556bbf0cc00b8444c7321e2700b8d8580231d13017248

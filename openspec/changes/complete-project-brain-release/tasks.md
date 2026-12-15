@@ -32,7 +32,7 @@
 
 - [ ] 5.1 Exercise the full SSH-style wizard with keyboard navigation, cancel, no-color, non-TTY output, advertised model fallback and current safe project review. Verify in a disposable PTY and update terminal UX and getting-started docs (PB-017; depends on 2.1 and 4.2).
 - [ ] 5.2 Package copyable, conditional receipt/worker instruction snippets; verify install/init show correct scope, no instruction files or symlinks change, and the text never promises an unavailable worker (PB-019; depends on 3.2 and 5.1).
-- [ ] 5.3 Produce a locally reproducible no-user-pip Linux artifact from pinned inputs and document host prerequisites. Verify checksum, offline execution, dry run then fake-profile install, two project inits, and conflict-safe rollback on the supported target; label other hosts unverified (PB-018).
+- [x] 5.3 Produce a locally reproducible no-user-pip Linux artifact from pinned inputs and document host prerequisites. Evidence: `tests/test_packaging.py` (11 pass), `tests/packaging_lifecycle.py` (two identical builds, checksum, offline no-pip runtime, fake-profile install and rollback, two synthetic repos); only Linux x86_64 CPython 3.11 was exercised.
 - [ ] 5.4 Close the feature with one `@code-critique` review of onboarding, asset safety and artifact reproducibility, using terminal and packaging evidence. Rerun affected checks after fixes.
 
 ## 6. Curator execution
