@@ -20,7 +20,6 @@ import json
 import os
 import platform
 import re
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -153,6 +152,32 @@ def refuse_overwrite(paths: list[Path], force: bool) -> None:
         raise BuildError(f"refusing to overwrite existing output: {listed}")
 
 
+def prepare_work_dir(path: Path) -> Path:
+    """Return a fresh or empty work directory without deleting anything."""
+    try:
+        absolute = Path(os.path.abspath(path))
+        current = Path(absolute.anchor)
+        for part in absolute.parts[1:]:
+            current = current / part
+            if current.is_symlink():
+                raise BuildError(f"refusing symlink in work directory path: {current}")
+        resolved = absolute.resolve()
+        protected = {Path(resolved.anchor), Path.home().resolve(), ROOT.resolve(),
+                     Path.cwd().resolve()}
+        if resolved in protected:
+            raise BuildError(f"refusing dangerous work directory: {resolved}")
+        if resolved.exists():
+            if not resolved.is_dir():
+                raise BuildError(f"refusing work directory that is not a directory: {resolved}")
+            if any(resolved.iterdir()):
+                raise BuildError(f"refusing non-empty work directory: {resolved}")
+        else:
+            resolved.mkdir(parents=True)
+    except (OSError, RuntimeError) as exc:
+        raise BuildError(f"cannot prepare work directory {path}: {exc}") from exc
+    return resolved
+
+
 def requirement_file(path: Path, pins: list[Pinned]) -> Path:
     """Write a hashed requirement file for pip."""
     lines = [f"{pin.requirement} " + " ".join(f"--hash=sha256:{value}" for value in pin.hashes)
@@ -212,12 +237,22 @@ def build_manifest(*, artifact: Path, digest: str, commit: str, ref: str, epoch:
 
 def build(options: argparse.Namespace) -> dict:
     require_build_python()
-    out_dir = Path(options.out_dir).resolve()
-    work_dir = Path(options.work_dir).resolve()
+    out_dir_option = Path(options.out_dir)
+    work_dir_option = Path(options.work_dir)
+    try:
+        out_dir = out_dir_option.resolve()
+        work_dir = work_dir_option.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise BuildError(f"cannot resolve build directories: {exc}") from exc
+    if (work_dir == out_dir or work_dir.is_relative_to(out_dir)
+            or out_dir.is_relative_to(work_dir)):
+        raise BuildError(
+            f"refusing overlapping work and output directories: {work_dir} and {out_dir}")
     artifact = out_dir / ARTIFACT_NAME
     checksum = out_dir / CHECKSUM_NAME
     manifest_path = out_dir / MANIFEST_NAME
     refuse_overwrite([artifact, checksum, manifest_path], options.force)
+    work_dir = prepare_work_dir(work_dir_option)
 
     build_pins = parse_lock(BUILD_LOCK)
     runtime_pins = parse_lock(RUNTIME_LOCK)
@@ -225,9 +260,6 @@ def build(options: argparse.Namespace) -> dict:
     commit = resolve_commit(ROOT, options.ref)
     epoch = source_date_epoch(ROOT, commit)
 
-    if work_dir.exists():
-        shutil.rmtree(work_dir)
-    work_dir.mkdir(parents=True)
     source = work_dir / "source"
     export_source(ROOT, commit, source)
 
@@ -264,7 +296,10 @@ def build(options: argparse.Namespace) -> dict:
             raise BuildError(f"pinned wheel missing from the wheelhouse: {pin.requirement}")
         runtime_wheels.append(matches[0])
 
-    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise BuildError(f"cannot create output directory {out_dir}: {exc}") from exc
     staging = out_dir / f".{ARTIFACT_NAME}.tmp"
     try:
         run([str(python), "-m", "pex", "--no-index", "--find-links", str(wheelhouse),

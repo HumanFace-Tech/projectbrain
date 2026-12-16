@@ -81,6 +81,15 @@ python3 tools/build_pex.py --out-dir dist --work-dir build/pex
 output directory and renamed into place, so a failed build does not leave a
 half-written artifact behind.
 
+The work directory must not exist yet or must be an empty directory. The build
+never deletes a pre-existing directory: it refuses a non-empty work directory, a
+symbolic link anywhere in the work directory path (including an ancestor
+directory), and sensitive paths such as `/`, the home directory, the repository
+root, or the current working directory. The work and output directories must not
+overlap: they cannot be the same directory, and neither can be nested inside the
+other. The work directory is for a single build. Use a fresh `--work-dir` for
+each build; do not share a work or output directory between concurrent builds.
+
 Other options:
 
 | Option | Effect |

@@ -126,6 +126,71 @@ class ChecksumTests(unittest.TestCase):
             self.assertEqual(existing.read_bytes(), b"artifact")
 
 
+class WorkDirTests(unittest.TestCase):
+    def test_existing_empty_work_dir_is_reused(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp) / "work"
+            work.mkdir()
+            self.assertEqual(build_pex.prepare_work_dir(work), work.resolve())
+            self.assertTrue(work.is_dir())
+
+    def test_nonempty_work_dir_is_refused_and_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp) / "work"
+            work.mkdir()
+            marker = work / "keep.txt"
+            marker.write_text("user data\n", encoding="utf-8")
+            with self.assertRaises(build_pex.BuildError):
+                build_pex.prepare_work_dir(work)
+            self.assertEqual(marker.read_text(encoding="utf-8"), "user data\n")
+
+    def test_symlink_work_dir_is_refused_and_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "target"
+            target.mkdir()
+            marker = target / "keep.txt"
+            marker.write_text("user data\n", encoding="utf-8")
+            link = Path(temp) / "work-link"
+            link.symlink_to(target, target_is_directory=True)
+            with self.assertRaises(build_pex.BuildError):
+                build_pex.prepare_work_dir(link)
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(marker.read_text(encoding="utf-8"), "user data\n")
+
+    def test_symlink_parent_work_dir_is_refused_and_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "target"
+            target.mkdir()
+            link = Path(temp) / "parent-link"
+            link.symlink_to(target, target_is_directory=True)
+            work = link / "work"
+            with self.assertRaises(build_pex.BuildError):
+                build_pex.prepare_work_dir(work)
+            self.assertTrue(link.is_symlink())
+            self.assertFalse((target / "work").exists())
+
+    def test_file_work_dir_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp) / "work"
+            work.write_text("user data\n", encoding="utf-8")
+            with self.assertRaises(build_pex.BuildError):
+                build_pex.prepare_work_dir(work)
+            self.assertEqual(work.read_text(encoding="utf-8"), "user data\n")
+
+    def test_filesystem_setup_error_is_a_build_error(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            parent = Path(temp) / "parent"
+            parent.write_text("user data\n", encoding="utf-8")
+            with self.assertRaises(build_pex.BuildError):
+                build_pex.prepare_work_dir(parent / "work")
+            self.assertEqual(parent.read_text(encoding="utf-8"), "user data\n")
+
+    def test_dangerous_work_dirs_are_refused(self) -> None:
+        for path in (Path("/"), Path.home(), PROJECT):
+            with self.subTest(path=path), self.assertRaises(build_pex.BuildError):
+                build_pex.prepare_work_dir(path)
+
+
 class SourceTests(unittest.TestCase):
     def test_export_matches_the_committed_tree(self) -> None:
         commit = build_pex.resolve_commit(PROJECT, "HEAD")
@@ -186,6 +251,58 @@ class BuildCommandTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("refusing to overwrite", result.stderr)
             self.assertEqual(artifact.read_bytes(), b"previous artifact")
+
+    def test_nonempty_work_dir_is_refused_and_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            work_dir = Path(temp) / "work"
+            work_dir.mkdir()
+            marker = work_dir / "keep.txt"
+            marker.write_text("user data\n", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(BUILD_SCRIPT), "--out-dir", str(Path(temp) / "dist"),
+                 "--work-dir", str(work_dir)],
+                text=True, capture_output=True, check=False)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("refusing non-empty work directory", result.stderr)
+            self.assertEqual(marker.read_text(encoding="utf-8"), "user data\n")
+            self.assertFalse((Path(temp) / "dist").exists())
+
+    def test_overlapping_output_and_work_dirs_are_refused_without_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            cases = {
+                "equal": (base / "same", base / "same"),
+                "work-inside-output": (base / "dist", base / "dist" / "work"),
+                "output-inside-work": (base / "work" / "dist", base / "work"),
+            }
+            for name, (out_dir, work_dir) in cases.items():
+                with self.subTest(case=name):
+                    before = sorted(str(path.relative_to(base)) for path in base.rglob("*"))
+                    result = subprocess.run(
+                        [sys.executable, str(BUILD_SCRIPT), "--out-dir", str(out_dir),
+                         "--work-dir", str(work_dir)],
+                        text=True, capture_output=True, check=False)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("overlap", result.stderr)
+                    after = sorted(str(path.relative_to(base)) for path in base.rglob("*"))
+                    self.assertEqual(after, before)
+                    self.assertFalse(out_dir.exists())
+                    self.assertFalse(work_dir.exists())
+
+    def test_current_working_directory_is_refused_in_distinct_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            cwd = base / "cwd"
+            cwd.mkdir()
+            out_dir = base / "dist"
+            result = subprocess.run(
+                [sys.executable, str(BUILD_SCRIPT), "--out-dir", str(out_dir),
+                 "--work-dir", str(cwd)],
+                cwd=str(cwd), text=True, capture_output=True, check=False)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("refusing dangerous work directory", result.stderr)
+            self.assertEqual(list(cwd.iterdir()), [])
+            self.assertFalse(out_dir.exists())
 
 
 if __name__ == "__main__":
