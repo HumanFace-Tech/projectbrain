@@ -1,0 +1,34 @@
+# Linking and navigation
+
+Search existing knowledge before adding a topic. Prefer one canonical page per
+concept; link from related components, workflows, risks, and the project index.
+Readers should reach every canonical page through useful navigation. Inbox items
+and historical logs are evidence, not mandatory top-level navigation entries.
+
+Use ordinary relative Markdown links resolved from the page containing them.
+Evidence links may go outside the knowledge directory but must remain inside the
+current repository. Never use machine-specific absolute paths, `file:` URLs,
+symlink escapes, or links into another project's private tree. Avoid Obsidian-only
+wikilinks, embeds, and plugin dependencies.
+
+Verify file existence, filename case, and heading anchors. Encode spaces in paths
+and use specific headings for bundled decisions. Repeated headings have numeric
+suffixes; inspect the target rather than guess. Prefer stable sections and symbols
+over brittle line-number links. External URLs are not checked by local lint.
+
+When moving a canonical page, preserve its ID, update inbound links, and preserve
+distinct human contributions. Do not silently remove old knowledge. If safe
+consolidation needs a decision, report it and leave the material intact.
+
+## Template use
+
+Templates intentionally have no fabricated destination links. Replace guidance
+with project facts and add only links to verified targets. Choose the destination
+before calculating relative links; do not copy paths from the installed skill
+into project pages. Remove unused sections rather than publish blank outlines.
+
+Copy `project-index.md` to the knowledge root as `index.md` and
+`project-schema.md` as `SCHEMA.md` only for an explicitly approved new scaffold;
+curation normally enriches existing controls. Other page templates need unique
+stable IDs and real titles before publication. Inbox templates belong only in
+`inbox/`, with a fresh capture UUID. Prefer `pb capture` for ID generation.
