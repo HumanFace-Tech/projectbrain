@@ -33,6 +33,7 @@ from .ingestion import (
 )
 from .installer import (
     HARNESSES,
+    INSTALL_HARNESSES,
     apply_install,
     console_text,
     install_plan,
@@ -60,7 +61,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--root", type=Path, default=Path.cwd(), help="start path inside the Git repository")
     commands = result.add_subparsers(dest="command")
     install = commands.add_parser("install", help="preview and install bundled harness assets safely")
-    install.add_argument("--harness", choices=HARNESSES)
+    install.add_argument("--harness", choices=INSTALL_HARNESSES)
     install.add_argument("--home", type=Path, help="isolated synthetic home; ignores profile environment overrides")
     install.add_argument("--dry-run", action="store_true")
     install.add_argument("--yes", action="store_true")
@@ -172,11 +173,11 @@ def confirm(question: str) -> bool:
 def install_command(args: argparse.Namespace) -> int:
     if args.harness is None:
         if args.yes or args.dry_run:
-            raise ProjectBrainError("choose an explicit --harness opencode|hermes")
+            raise ProjectBrainError("choose an explicit --harness opencode|hermes|claude")
         if not interactive_terminal():
             raise ProjectBrainError(
                 "install without --harness requires an interactive terminal on stdin and stdout; "
-                "use --harness opencode|hermes"
+                "use --harness opencode|hermes|claude"
             )
         return int(prompt_module().install(args.home))
     harness = args.harness
@@ -199,8 +200,13 @@ def install_command(args: argparse.Namespace) -> int:
         return 0
     created = apply_install(plan)
     print(f"Installed {len(created)} files. Native provider/permission configuration is managed by the harness.")
-    print("Next: pb init; pb configure --harness " + harness + "; pb curate initial (preview).")
-    print("OpenCode: /curate. Hermes: /project-brain. Select your model before pb curate initial --run.")
+    if harness == "claude":
+        print("Next: pb init. Native Claude Code: /curate. "
+              "pb configure and pb curate do not select Claude Code yet.")
+        print("Select your model in Claude Code before native curation.")
+    else:
+        print("Next: pb init; pb configure --harness " + harness + "; pb curate initial (preview).")
+        print("OpenCode: /curate. Hermes: /project-brain. Select your model before pb curate initial --run.")
     return 0
 
 

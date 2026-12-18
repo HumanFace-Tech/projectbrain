@@ -3,7 +3,7 @@
 ## 1. Claude native installation
 
 - [x] 1.1 Add Claude skill and subagent assets; verify their packaging and frontmatter with asset contract tests. Evidence: 20 asset tests and wheel lifecycle pass; no live Claude invocation.
-- [ ] 1.2 Install those assets to the selected Claude configuration directory; verify dry-run, fake-home install, idempotency, symlinks, conflicts, and existing harness compatibility.
+- [x] 1.2 Install those assets to the selected Claude configuration directory; verify dry-run, fake-home install, idempotency, symlinks, conflicts, and existing harness compatibility. Evidence: staged-snapshot installer, CLI and asset suites (100 tests) and Ruff pass.
 - [ ] 1.3 Add explicit backed-up migration for conflicting Claude assets; verify approval, backup integrity, failure recovery, and unrelated-file preservation in disposable profiles. Document preview and manual restoration.
 - [ ] 1.4 Review installer and migration security as one feature and rerun affected tests.
 

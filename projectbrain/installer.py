@@ -13,6 +13,7 @@ from .safepath import create_file, preflight_file, reject_symlinks
 
 ASSETS = Path(__file__).parent / "assets"
 HARNESSES = ("opencode", "hermes")
+INSTALL_HARNESSES = ("opencode", "hermes", "claude")
 
 
 @dataclass(frozen=True)
@@ -32,7 +33,7 @@ class InstallPlan:
 
 
 FileState = Literal["identical", "missing", "differing"]
-HARNESS_NAMES = {"opencode": "OpenCode", "hermes": "Hermes"}
+HARNESS_NAMES = {"opencode": "OpenCode", "hermes": "Hermes", "claude": "Claude Code"}
 
 
 @dataclass(frozen=True)
@@ -107,13 +108,27 @@ def install_preview(plan: InstallPlan, summary: InstallSummary) -> list[str]:
 
 
 def profile_path(harness: str, home: Path | None = None) -> Path:
-    if harness not in HARNESSES:
+    if harness not in INSTALL_HARNESSES:
         raise ProjectBrainError(f"unsupported harness: {harness}")
     if home is not None:
         base = home.absolute()
-        return base / (".config/opencode" if harness == "opencode" else ".hermes")
+        if harness == "opencode":
+            return base / ".config/opencode"
+        if harness == "hermes":
+            return base / ".hermes"
+        return base / ".claude"
     if harness == "hermes":
         return Path(os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")).expanduser().absolute()
+    if harness == "claude":
+        override = os.environ.get("CLAUDE_CONFIG_DIR")
+        if override:
+            candidate = Path(override).expanduser()
+            if not candidate.is_absolute():
+                raise ProjectBrainError(
+                    f"CLAUDE_CONFIG_DIR must be an absolute path: {override!r}"
+                )
+            return candidate.absolute()
+        return Path.home() / ".claude"
     override = os.environ.get("OPENCODE_CONFIG_DIR")
     if override:
         return Path(override).expanduser().absolute()
@@ -122,7 +137,7 @@ def profile_path(harness: str, home: Path | None = None) -> Path:
 
 def detect(home: Path | None = None) -> list[Detection]:
     return [Detection(h, shutil.which(h), profile_path(h, home), profile_path(h, home).is_dir())
-            for h in HARNESSES]
+            for h in INSTALL_HARNESSES]
 
 
 def resolve_profile(profile: Path) -> Path:
@@ -170,13 +185,16 @@ def install_plan(harness: str, home: Path | None = None) -> InstallPlan:
         reject_symlinks(source)
         if source.is_file():
             files.append((source, profile / "skills" / "project-brain" / source.relative_to(skill)))
-    if harness == "opencode":
-        for relative in ("commands/curate.md", "agents/project-brain-curator.md"):
-            source = ASSETS / "opencode" / relative
-            reject_symlinks(source)
-            if not source.is_file():
-                raise ProjectBrainError(f"bundled adapter missing: {source}")
-            files.append((source, profile / relative))
+    adapters = {
+        "opencode": ("commands/curate.md", "agents/project-brain-curator.md"),
+        "claude": ("skills/curate/SKILL.md", "agents/project-brain-curator.md"),
+    }.get(harness, ())
+    for relative in adapters:
+        source = ASSETS / harness / relative
+        reject_symlinks(source)
+        if not source.is_file():
+            raise ProjectBrainError(f"bundled adapter missing: {source}")
+        files.append((source, profile / relative))
     plan = InstallPlan(harness, files, requested_profile, profile)
     check_install_paths(plan)
     return plan
