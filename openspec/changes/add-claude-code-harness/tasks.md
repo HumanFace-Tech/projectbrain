@@ -9,7 +9,7 @@
 
 ## 2. Unattended Claude execution
 
-- [ ] 2.1 Verify documented Claude headless flags and safety limitations without a model call; test fake executable behavior and record any capabilities that cannot be established offline.
+- [x] 2.1 Verify documented Claude headless flags and safety limitations without a model call; test fake executable behavior and record any capabilities that cannot be established offline. Evidence: six synthetic probe tests and `docs/claude-headless-verification.md`; real enforcement remains unverified.
 - [ ] 2.2 Implement checked standing policy for model and actual destination authorization; verify missing, malformed, mismatched and changed policy fail before dispatch without interaction.
 - [ ] 2.3 Add Claude dispatch with strict allowlist, isolated configuration and existing guard, lock, manifest, post-lint and run history; verify fake harness invocation and all refusal and cleanup paths. If actual endpoint or capability cannot be established, leave dispatch unavailable.
 - [ ] 2.4 Update selection validation, CLI and wizard for Claude without changing OpenCode or Hermes behavior; verify configuration precedence and unknown-harness rejection.
