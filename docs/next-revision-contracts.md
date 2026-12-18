@@ -46,6 +46,32 @@ their lifecycle records. Report an unknown estimate until there are at least
 five comparable successful samples; then report a historical range and sample
 count rather than a deadline.
 
+The implemented local run-history primitive records only confirmed CLI
+curation attempts when harness invocation is attempted. Previews, no-work
+plans, refusals, and failures before invocation create no history record. It
+stores `success`, `partial`, `failure`, or
+`cancelled` as execution outcomes, not as semantic acceptance. A successful
+process exit with passing post-run lint is `success`; a nonzero exit, a lint
+finding, or an unexpected post-invocation error is `partial` (the error still
+propagates); a harness launch error is `failure`; a Ctrl-C/`KeyboardInterrupt`
+interruption after invocation starts, including during post-run lint, is
+`cancelled`. `SIGTERM`, crashes, and killed processes are not guaranteed to
+record anything. Recorded duration covers harness invocation through post-run
+lint. No outcome acknowledges an input. Acknowledgment remains an explicit
+review step.
+
+The implementation keeps at most 50 recent successful timing samples across
+all scopes and input counts. Estimates compare only samples with the same scope
+and input count. Fewer than five comparable retained samples produce `unknown`;
+five or more produce the retained minimum-to-maximum historical range. This
+range is not a deadline. An unreadable history produces `unavailable`, which
+can be transient when a read races with a writer.
+
+History updates are best effort. A nonblocking lock conflict or any other
+recording failure prints a fixed warning and does not change the curation
+result. The state is private per worktree, but it is trusted local metadata,
+not authenticated evidence: a same-UID process can alter it.
+
 Automatic dispatch defaults off. If the operator opts in and the adapter can
 prove background support, evaluate admission after capture. Start at five
 pending valid receipts (inclusive), a 30-second quiet period checked on

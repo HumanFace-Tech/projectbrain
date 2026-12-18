@@ -5,10 +5,11 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import inbox_journal
+from . import inbox_journal, run_history
 from .discovery import discover_candidates
 from .errors import ProjectBrainError, git_run
 from .ingestion import (
@@ -52,6 +53,29 @@ GUARD_SCAN_REFUSAL = (
     "{mode} curation refused: the inbox scan is incomplete ({reason}), so the "
     "input set cannot be verified and no model is launched."
 )
+HISTORY_WARNING = (
+    "Warning: run history update failed; curation outcome is unchanged."
+)
+
+
+def _record_history(
+    plan: CurationPlan, outcome: str, started_at_ms: int
+) -> None:
+    ended_at_ms = max(started_at_ms, time.time_ns() // 1_000_000)
+    try:
+        result = run_history.record_run(
+            plan.root,
+            outcome=outcome,
+            scope=plan.mode,
+            started_at_ms=started_at_ms,
+            ended_at_ms=ended_at_ms,
+            input_count=len(plan.inputs),
+        )
+        failed = not result.ok
+    except Exception:  # noqa: BLE001 - history is best effort
+        failed = True
+    if failed:
+        print(HISTORY_WARNING)
 
 
 @dataclass(frozen=True)
@@ -354,34 +378,49 @@ def run_curation(plan: CurationPlan, confirmed: bool) -> int:
             prefix=CURATION_MANIFEST_PREFIX, suffix=".json", dir=plan.root,
         )
         manifest = Path(manifest_name)
+        outcome: str | None = None
+        started_at_ms: int | None = None
         try:
-            with os.fdopen(manifest_fd, "w", encoding="utf-8") as stream:
-                json.dump(plan.inputs, stream, ensure_ascii=True)
-                stream.write("\n")
-            prompt = plan.prompt.replace(
-                f"\nInput manifest (JSON path, relative to repository): {MANIFEST_PLACEHOLDER}\n",
-                "\nInput manifest (JSON path, relative to repository): "
-                f"{json.dumps(manifest.relative_to(plan.root).as_posix())}\n", 1,
-            )
-            argv = [prompt if arg == plan.prompt else arg for arg in plan.argv]
-            env = dict(os.environ)
-            env["PWD"] = str(plan.root)
             try:
-                result = subprocess.run(argv, cwd=plan.root, env=env, check=False)
-                code = result.returncode
-            except OSError as exc:
-                print(f"Harness launch failed: {exc}")
-                code = 1
+                with os.fdopen(manifest_fd, "w", encoding="utf-8") as stream:
+                    json.dump(plan.inputs, stream, ensure_ascii=True)
+                    stream.write("\n")
+                prompt = plan.prompt.replace(
+                    f"\nInput manifest (JSON path, relative to repository): {MANIFEST_PLACEHOLDER}\n",
+                    "\nInput manifest (JSON path, relative to repository): "
+                    f"{json.dumps(manifest.relative_to(plan.root).as_posix())}\n", 1,
+                )
+                argv = [prompt if arg == plan.prompt else arg for arg in plan.argv]
+                env = dict(os.environ)
+                env["PWD"] = str(plan.root)
+                started_at_ms = time.time_ns() // 1_000_000
+                outcome = "partial"
+                try:
+                    result = subprocess.run(argv, cwd=plan.root, env=env, check=False)
+                    code = result.returncode
+                except OSError as exc:
+                    print(f"Harness launch failed: {exc}")
+                    code = 1
+                    outcome = "failure"
+            finally:
+                manifest.unlink(missing_ok=True)
+            issues = validate(plan.root)
+            for issue in issues:
+                print(literal_text(f"{issue.severity}: {issue.path}: {issue.message}"))
+            if code or issues:
+                print("Curation failed or post-run lint failed. Partial edits retained; review the diff. Inputs are not automatically acknowledged.")
+            else:
+                print("Harness completed; post-run lint passed. Review the diff and semantic acknowledgments.")
+            if outcome != "failure":
+                outcome = "success" if code == 0 and not issues else "partial"
+            return code if code > 0 else (1 if code < 0 or issues else 0)
+        except KeyboardInterrupt:
+            if started_at_ms is not None:
+                outcome = "cancelled"
+            raise
         finally:
-            manifest.unlink(missing_ok=True)
-        issues = validate(plan.root)
-        for issue in issues:
-            print(literal_text(f"{issue.severity}: {issue.path}: {issue.message}"))
-        if code or issues:
-            print("Curation failed or post-run lint failed. Partial edits retained; review the diff. Inputs are not automatically acknowledged.")
-        else:
-            print("Harness completed; post-run lint passed. Review the diff and semantic acknowledgments.")
-        return code if code > 0 else (1 if code < 0 or issues else 0)
+            if started_at_ms is not None and outcome is not None:
+                _record_history(plan, outcome, started_at_ms)
     finally:
         try:
             current = lock.lstat()

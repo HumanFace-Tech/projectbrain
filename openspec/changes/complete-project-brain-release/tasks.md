@@ -24,7 +24,7 @@
 
 ## 4. Knowledge status
 
-- [ ] 4.1 Persist privacy-minimal per-worktree attempt/success data and bounded timing samples; test malformed state, partial runs, stale locks, retention and calibrated ranges versus unknown (PB-013; depends on 3.5).
+- [x] 4.1 Persist privacy-minimal per-worktree attempt/success data and bounded timing samples; test malformed state, partial runs, stale locks, retention and calibrated ranges versus unknown (PB-013; depends on 3.5). Evidence: `tests/test_run_history.py` and `tests/test_curation_history.py`; history is best effort and does not establish semantic acceptance.
 - [ ] 4.2 Render knowledge-first CLI and wizard reports with distinct receipt, raw, blocked, page, catalog and folder counts plus optional Git diagnostics. Verify JSON/plain output, no-secret output, no model invocation, and empty-project behavior; document output definitions (PB-014).
 - [ ] 4.3 Close the feature with one `@code-critique` review of the counts, estimation evidence and privacy; rerun affected tests after fixes.
 
@@ -61,10 +61,11 @@
   acceptance remains unverified. A synthetic exact-consent receipt-to-proposal
   lifecycle passed targeted review but does not establish a production
   boundary. On 2026-12-18 Nikro approved a trusted same-UID threat model;
-  task 4.1 publication is being restored under that assumption. This does not
+  task 4.1 publication is implemented under that assumption. This does not
   approve model access to raw inputs or private storage.
   Task 7.4 remains open: exact locked-wheel notice and release-input review
-  still require evidence. Continue with 3.6; preserve all uncommitted work.
+  still require evidence. Task 3.6 remains blocked on the native-curation
+  consent boundary; continue independent work and preserve uncommitted work.
 - Start with the first unchecked task whose prerequisites are satisfied. Follow
   completion gates within a feature; the inbox and status milestones need not
   wait for model-assisted discovery. Read the spec, relevant code and tests, and

@@ -43,6 +43,54 @@ A process failure or lint finding can leave partial knowledge edits; the CLI ret
 
 The CLI validates after the harness returns. If the harness exits successfully and lint passes, the CLI still does not mark captures processed for the model. A human or curator must verify each reconciliation, inspect the diff, and update only fully reconciled capture status. The bundled workflow explicitly tells the agent to do this. The current CLI does not maintain a durable per-source semantic review cursor.
 
+## Local run history
+
+After explicit consent, when the CLI attempts to invoke the harness, it records
+a privacy-limited run result under the current worktree's Git directory:
+`projectbrain/run-history.json`. Each linked worktree has separate state. The
+directory uses mode `0700`; the history and lock files use mode `0600`. This
+storage is outside the committed worktree and does not require an ignore rule.
+Previews, no-work plans, refusals, and failures before invocation create no
+history record.
+
+Records contain only a generated run ID, fixed scope and outcome names,
+start/end/duration timestamps, and input count. The file also keeps the latest
+attempt, latest success, latest partial attempt, fixed outcome totals, and up to
+50 recent successful timing samples. It does not store paths, prompts,
+transcripts, credentials, provider metadata, or arbitrary caller strings.
+
+The outcome describes execution, not semantic acceptance:
+
+- `success` means the harness returned zero and post-run lint passed.
+- `partial` means the harness returned nonzero, post-run lint found issues, or
+  an unexpected error occurred after invocation started (the error still
+  propagates).
+- `failure` means the harness could not be launched.
+- `cancelled` means a Ctrl-C/`KeyboardInterrupt` interruption occurred after
+  harness invocation started, including during post-run lint. A `SIGTERM`,
+  crash, or killed process is not guaranteed to record anything.
+
+None of these outcomes acknowledges captures or other inputs. A successful
+process exit and passing lint still require review; acknowledgment remains
+explicit and separate.
+
+Recorded durations run from just before harness invocation through post-run
+lint, so they include lint time. Duration estimates use successful samples with
+the same curation scope and input count. Fewer than five comparable retained
+samples yield `unknown`.
+Otherwise the estimate is the minimum-to-maximum duration among those samples,
+not a deadline. The 50-sample retention limit applies globally across scopes
+and input counts, so unrelated runs can evict comparable samples. A read
+failure yields `unavailable`; a read that races with a writer may fail
+transiently.
+
+History recording is best effort. Writers use a nonblocking lock, so a busy
+history does not delay curation. If recording fails, the CLI prints a fixed
+warning and leaves the curation result unchanged. Storage checks protect
+against accidental unsafe paths and cooperating writers, not hostile processes
+running as the same operating-system user. A readable history is not proof
+that its records are authentic.
+
 ## Safe reconciliation rules
 
 The bundled skill directs the curator to:
