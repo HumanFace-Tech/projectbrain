@@ -1,0 +1,25 @@
+# Tasks
+
+## 1. Claude native installation
+
+- [ ] 1.1 Add Claude skill and subagent assets; verify their packaging and frontmatter with asset contract tests.
+- [ ] 1.2 Install those assets to the selected Claude configuration directory; verify dry-run, fake-home install, idempotency, symlinks, conflicts, and existing harness compatibility.
+- [ ] 1.3 Add explicit backed-up migration for conflicting Claude assets; verify approval, backup integrity, failure recovery, and unrelated-file preservation in disposable profiles. Document preview and manual restoration.
+- [ ] 1.4 Review installer and migration security as one feature and rerun affected tests.
+
+## 2. Unattended Claude execution
+
+- [ ] 2.1 Verify documented Claude headless flags and safety limitations without a model call; test fake executable behavior and record any capabilities that cannot be established offline.
+- [ ] 2.2 Implement checked standing policy for model and actual destination authorization; verify missing, malformed, mismatched and changed policy fail before dispatch without interaction.
+- [ ] 2.3 Add Claude dispatch with strict allowlist, isolated configuration and existing guard, lock, manifest, post-lint and run history; verify fake harness invocation and all refusal and cleanup paths. If actual endpoint or capability cannot be established, leave dispatch unavailable.
+- [ ] 2.4 Update selection validation, CLI and wizard for Claude without changing OpenCode or Hermes behavior; verify configuration precedence and unknown-harness rejection.
+- [ ] 2.5 Document native and CLI boundaries, policy, environment credentials, support and limitations; verify examples without model calls.
+- [ ] 2.6 Review consent, permissions and execution as one feature and rerun affected tests.
+
+## 3. Generic explainer
+
+- [ ] 3.1 Add generic SVG diagrams and README image links for the flow and native versus CLI-driven execution; verify accessibility, legibility and claims against implemented behavior.
+
+## 4. Integration
+
+- [ ] 4.1 Run applicable offline tests, wheel lifecycle, lint, diff checks and strict OpenSpec validation against the exact release snapshot; record remaining unverified behavior.
