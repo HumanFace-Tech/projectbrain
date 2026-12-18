@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -25,6 +26,8 @@ INGESTION = ASSETS / "skills" / "project-brain" / "references" / "ingestion.md"
 PROVENANCE = ASSETS / "skills" / "project-brain" / "references" / "provenance.md"
 LINKING = ASSETS / "skills" / "project-brain" / "references" / "linking.md"
 SOURCE_CATALOG = ASSETS / "skills" / "project-brain" / "templates" / "source-catalog.md"
+CLAUDE_SKILL = ASSETS / "claude" / "skills" / "curate" / "SKILL.md"
+CLAUDE_CURATOR = ASSETS / "claude" / "agents" / "project-brain-curator.md"
 
 FRONTMATTER_LINE = re.compile(r"([A-Za-z0-9_.-]+):\s*(.*)")
 
@@ -100,6 +103,8 @@ class BundledAssetTests(unittest.TestCase):
             "skills/project-brain/templates/source-catalog.md",
             "opencode/commands/curate.md",
             "opencode/agents/project-brain-curator.md",
+            "claude/skills/curate/SKILL.md",
+            "claude/agents/project-brain-curator.md",
         ):
             self.assertTrue((ASSETS / relative).is_file(), f"missing bundled asset: {relative}")
 
@@ -133,6 +138,59 @@ class CuratorPermissionTests(unittest.TestCase):
     def test_denied_tools_are_not_worked_around(self) -> None:
         body = normalized(read(CURATOR).split("---", 2)[-1])
         self.assertIn("Never bypass, work around, or re-request a denied", body)
+
+
+class ClaudeAssetContractTests(unittest.TestCase):
+    def test_thin_skill_declares_its_name_and_delegates_to_the_curator(self) -> None:
+        text = read(CLAUDE_SKILL)
+        front = frontmatter(text)
+        self.assertEqual(front.get("name"), "curate")
+        self.assertTrue(front.get("description"))
+        body = normalized(text).lower()
+        self.assertIn("project-brain-curator", body)
+        self.assertIn("shared `project-brain` skill", body)
+        self.assertIn("do not duplicate", body)
+        self.assertIn("$arguments", body)
+
+    def test_curator_frontmatter_matches_the_claude_agent_shape(self) -> None:
+        front = frontmatter(read(CLAUDE_CURATOR))
+        self.assertEqual(front.get("name"), "project-brain-curator")
+        self.assertTrue(front.get("description"))
+        tools = front.get("tools")
+        self.assertIsInstance(tools, str)
+        parsed_tools = [tool.strip() for tool in tools.split(",")]
+        self.assertEqual(
+            parsed_tools,
+            ["Read", "Glob", "Grep", "Edit", "Write", "Bash"],
+        )
+        self.assertEqual(front.get("skills"), "[project-brain]")
+
+    def test_native_route_states_its_limits_without_a_sandbox_or_guard_claim(self) -> None:
+        skill = normalized(read(CLAUDE_SKILL)).lower()
+        curator = normalized(read(CLAUDE_CURATOR)).lower()
+        self.assertIn("runs no project brain cli guard, lock", skill)
+        self.assertIn("no project brain cli guard or lock", curator)
+        for text in (skill, curator):
+            with self.subTest(asset="claude"):
+                self.assertIn("not a sandbox", text)
+                self.assertIn("not inherently protected", text)
+                self.assertIn("raw drops", text)
+                self.assertIn("private", text)
+                self.assertIn("report the count of blocked inputs without file names", text)
+
+    def test_claude_assets_are_covered_by_package_data(self) -> None:
+        project = Path(__file__).resolve().parents[1]
+        config = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertIn("assets/**/*", config["tool"]["setuptools"]["package-data"]["projectbrain"])
+        package = ASSETS.parent
+        packaged = {
+            path.relative_to(package).as_posix()
+            for path in package.glob("assets/**/*")
+            if path.is_file()
+        }
+        for asset in (CLAUDE_SKILL, CLAUDE_CURATOR):
+            with self.subTest(asset=asset.name):
+                self.assertIn(asset.relative_to(package).as_posix(), packaged)
 
 
 class SharedWorkflowContractTests(unittest.TestCase):
