@@ -19,7 +19,7 @@
 - [x] 3.2 Extend capture and bundled guidance with feature/decision receipts and scoped opt-in; verify non-sensitive capture needs no extra approval under the policy, sensitive receipts do, and capture alone does not run a model or edit knowledge (PB-012). Evidence: `tests/test_receipts.py`; consent policy is guidance, not an isolation boundary.
 - [x] 3.3 Add private staging and archive preflight; verify Git ignore and tracked-path checks, containment, race/failure behavior, endpoint consent, bounded sizes, and content-free logs and manifests on disposable repositories (PB-009). Evidence: `tests/test_private_staging.py`; archive transition is 3.5.
 - [x] 3.4 Define the sanitized catalog schema, citations and extraction/reconciliation guidance; test durable anchors, duplicates, unknown participants, stale or conflicting evidence, and that raw text never becomes a catalog entry (PB-010). Evidence: `tests/test_asset_contracts.py`; semantic quality remains unverified without approved model evaluation.
-- [ ] 3.5 Add atomic journal, exact-digest acknowledgment and restart-safe archive transitions; inject failure before and after each durable transition, and verify partial results, concurrent drops, changed files, collisions, and retries do not lose input (PB-011).
+- [x] 3.5 Add atomic journal, exact-digest acknowledgment and restart-safe archive transitions; inject failure before and after each durable transition, and verify partial results, concurrent drops, changed files, collisions, and retries do not lose input (PB-011). Evidence: journal and recovery tests; independent review approved the local durability slice.
 - [ ] 3.6 Close the feature with one `@code-critique` review of intake, privacy, provenance and durability. Update ingestion docs with verified behavior and rerun affected tests after fixes.
 
 ## 4. Knowledge status
@@ -52,6 +52,19 @@
 
 ## Execution and handoff
 
+- 2026-12-18: Task 3.5's journal and archive changes passed independent review
+  and a staged-snapshot offline gate (506 tests, Ruff, wheel lifecycle, and
+  strict OpenSpec validation). The conservative CLI guard still prevents mixed-inbox model
+  curation. Synthetic sealed-input and sandbox probes do not establish a
+  production route. One approved synthetic local-model invocation returned a
+  structurally valid response; its answer was not retained and semantic
+  acceptance remains unverified. A synthetic exact-consent receipt-to-proposal
+  lifecycle passed targeted review but does not establish a production
+  boundary. On 2026-12-18 Nikro approved a trusted same-UID threat model;
+  task 4.1 publication is being restored under that assumption. This does not
+  approve model access to raw inputs or private storage.
+  Task 7.4 remains open: exact locked-wheel notice and release-input review
+  still require evidence. Continue with 3.6; preserve all uncommitted work.
 - Start with the first unchecked task whose prerequisites are satisfied. Follow
   completion gates within a feature; the inbox and status milestones need not
   wait for model-assisted discovery. Read the spec, relevant code and tests, and

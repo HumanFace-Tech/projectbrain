@@ -17,7 +17,9 @@ when editing its title or summary. Keep private intake identity and content
 digests out of public catalog records and citations. A sanitized source-side
 locator is additional context, not a substitute for the catalog link. Do not link
 a canonical page to a raw transcript or quote raw text to make a citation look
-more precise.
+more precise. Never link to a raw drop, a private staged copy, or an archived
+copy: those paths are private material, not citations, and a link would invite
+a reader or a harness to read them.
 
 Verify file existence, filename case, and heading anchors. Encode spaces in paths
 and use specific headings for bundled decisions. Repeated headings have numeric

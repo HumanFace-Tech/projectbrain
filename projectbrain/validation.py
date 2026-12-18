@@ -108,12 +108,22 @@ def validate(root: Path) -> list[Issue]:
     issues: list[Issue] = []
     if truncated:
         issues.append(Issue(config.knowledge_path, "validation limit reached; coverage incomplete"))
+    from .ingestion import classify_inbox
+
+    scan = classify_inbox(root, config)
+    if not scan.complete:
+        issues.append(Issue(config.knowledge_path, "inbox validation coverage incomplete"))
+    receipts = {item.path for item in scan.inputs if item.kind == "receipt"}
     identities: dict[str, str] = {}
     controls = {"index.md", "SCHEMA.md", "curation-log.md", "inbox/SCHEMA.md"}
     for path in files:
         if path.suffix.lower() != ".md":
             continue
         name = path.relative_to(root).as_posix()
+        if (path.relative_to(knowledge).parts[0] == "inbox"
+                and path.relative_to(knowledge).as_posix() != "inbox/SCHEMA.md"
+                and name not in receipts):
+            continue
         try:
             text = read_text(path)
         except ProjectBrainError as exc:

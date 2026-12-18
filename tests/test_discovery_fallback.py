@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -120,6 +121,9 @@ class DiscoveryFallbackTests(ProjectCase):
         self.assertIn("AGENTS.md", payload["unassessed"])
         for sentinel in ("MODEL-SENTINEL", "RAW-SENTINEL", "SECRET-SENTINEL"):
             self.assertNotIn(sentinel, output)
+        # Private storage blocks every model-backed curation run, so it is
+        # removed here to keep the plan-level exclusions under test.
+        shutil.rmtree(self.root / ".projectbrain-private")
         plan = curation_plan(self.root, "initial", Config())
         self.assertEqual(plan.inputs, ["README.md", "docs/guide.md"])
         self.assertIn("unassessed", plan.review)

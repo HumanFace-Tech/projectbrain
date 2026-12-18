@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -49,6 +50,24 @@ class PrivateStagingCase(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
         return target
+
+    def private_dir(self, relative: str) -> Path:
+        """Create a private directory chain with private modes."""
+        target = self.root / relative
+        target.mkdir(parents=True, exist_ok=True)
+        for path in (target, *target.parents):
+            if path == self.root:
+                break
+            os.chmod(path, 0o700)
+        return target
+
+    def private_file(self, relative: str, data: bytes) -> Path:
+        """Create one private file inside a private directory chain."""
+        target = self.private_dir(str(Path(relative).parent))
+        file_path = target / Path(relative).name
+        file_path.write_bytes(data)
+        os.chmod(file_path, 0o600)
+        return file_path
 
     def write_bytes(self, relative: str, data: bytes) -> Path:
         target = self.root / relative
@@ -126,6 +145,33 @@ class StoragePreflightTests(PrivateStagingCase):
             self.git("ls-files", "--", ".projectbrain-private"),
         )
         self.assertEqual(tracked.read_text(encoding="utf-8"), "TRACKED-SENTINEL")
+
+    def test_the_not_ignored_reason_names_the_exact_rule_and_changes_nothing(
+        self,
+    ) -> None:
+        self.write(".gitignore", "unrelated-pattern\n")
+        before = (self.root / ".gitignore").read_text(encoding="utf-8")
+
+        blocked = preflight_private_storage(self.root)
+        self.assertFalse(blocked.ok)
+        self.assertIn("not ignored by Git", blocked.reason)
+        self.assertIn(".projectbrain-private/", blocked.reason)
+        self.assert_content_free(blocked)
+
+        _path, item = self.make_item("knowledge/inbox/meeting.txt")
+        staged = stage_raw_input(
+            self.root, Config(), item, approvals=[self.local_approval(item)]
+        )
+        self.assertFalse(staged.ok)
+        self.assertIn("not ignored by Git", staged.reason)
+        self.assertIn(".projectbrain-private/", staged.reason)
+        self.assert_content_free(staged)
+
+        # The toolkit never edits an ignore rule on the operator's behalf.
+        self.assertEqual(
+            (self.root / ".gitignore").read_text(encoding="utf-8"), before
+        )
+        self.assertFalse((self.root / PRIVATE_STAGING_DIR).exists())
 
     def test_symlink_private_root_is_blocked_without_following(self) -> None:
         outside = self.base / "outside-private"
@@ -207,7 +253,8 @@ class StagingTests(PrivateStagingCase):
         self.assertEqual(result.size, item.size)
         self.assertEqual(result.source_path, "knowledge/inbox/meeting.txt")
         self.assertEqual(
-            result.staged_path, f"{PRIVATE_STAGING_DIR}/{item.input_id}.txt"
+            result.staged_path,
+            f"{PRIVATE_STAGING_DIR}/{item.input_id}-{item.digest}.txt"
         )
         staged = self.root / result.staged_path
         self.assertTrue(staged.is_file())
@@ -220,8 +267,8 @@ class StagingTests(PrivateStagingCase):
         collision = stage_raw_input(
             self.root, Config(), item, approvals=[self.local_approval(item)]
         )
-        self.assertFalse(collision.ok)
-        self.assertIn("already exists", collision.reason)
+        self.assertTrue(collision.ok, collision)
+        self.assertEqual(collision.staged_path, result.staged_path)
         self.assertEqual(staged.read_text(encoding="utf-8"), SENTINEL + " minutes\n")
 
     def test_stage_blocks_changed_oversized_outside_tracked_and_symlinked_sources(self) -> None:
@@ -287,18 +334,18 @@ class StagingTests(PrivateStagingCase):
         self.assertFalse(symlinked.ok)
         self.assertIn("unsafe", symlinked.reason)
         self.assertNotIn(
-            f"{PRIVATE_STAGING_DIR}/{linked.input_id}.txt",
+            f"{PRIVATE_STAGING_DIR}/{linked.input_id}-{linked.digest}.txt",
             self.git("status", "--porcelain"),
         )
 
     def test_permission_denial_and_partial_write_cleanup_allow_retry(self) -> None:
         _, item = self.make_item("knowledge/inbox/retry.txt", SENTINEL + " retry\n")
         approval = self.local_approval(item)
-        staged_rel = f"{PRIVATE_STAGING_DIR}/{item.input_id}.txt"
+        staged_rel = f"{PRIVATE_STAGING_DIR}/{item.input_id}-{item.digest}.txt"
         real_open = os.open
 
         def denied(name: object, flags: int, mode: int = 0o777, *, dir_fd: int | None = None):
-            if name == f"{item.input_id}.txt" and dir_fd is not None:
+            if name == f"{item.input_id}-{item.digest}.txt" and dir_fd is not None:
                 raise PermissionError(errno.EACCES, "denied")
             kwargs = {"dir_fd": dir_fd} if dir_fd is not None else {}
             if flags & os.O_CREAT:
@@ -384,7 +431,434 @@ class StagingTests(PrivateStagingCase):
             SENTINEL + " race\n",
         )
         renamed = self.root / (PRIVATE_STAGING_DIR + "-real")
-        self.assertFalse((renamed / f"{item.input_id}.txt").exists())
+        self.assertFalse((renamed / f"{item.input_id}-{item.digest}.txt").exists())
+
+
+class StagingRetryTests(PrivateStagingCase):
+    def test_retry_reuses_the_exact_staged_copy_without_rewriting_it(self) -> None:
+        _, item = self.make_item("knowledge/inbox/retry.txt", SENTINEL + " retry\n")
+        approval = self.local_approval(item)
+        first = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertTrue(first.ok, first)
+        assert first.staged_path is not None
+        staged = self.root / first.staged_path
+        before = staged.stat()
+        before_bytes = staged.read_bytes()
+
+        second = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertTrue(second.ok, second)
+        self.assertEqual(second.staged_path, first.staged_path)
+        self.assertEqual(second.digest, item.digest)
+        self.assertEqual(second.size, item.size)
+        self.assertEqual(second.source_path, first.source_path)
+
+        after = staged.stat()
+        self.assertEqual(after.st_ino, before.st_ino)
+        self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual(after.st_mode & 0o777, 0o600)
+        self.assertEqual(staged.read_bytes(), before_bytes)
+        self.assertEqual(
+            (self.root / "knowledge/inbox/retry.txt").read_text(encoding="utf-8"),
+            SENTINEL + " retry\n",
+        )
+        staging_dir = self.root / PRIVATE_STAGING_DIR
+        self.assertEqual(
+            sorted(entry.name for entry in staging_dir.iterdir()),
+            [Path(first.staged_path).name],
+        )
+        self.assert_content_free(second)
+
+    def test_retry_refuses_a_tampered_staged_copy_and_never_overwrites_it(self) -> None:
+        _, item = self.make_item(
+            "knowledge/inbox/tampered.txt", SENTINEL + " original\n"
+        )
+        approval = self.local_approval(item)
+        first = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertTrue(first.ok, first)
+        assert first.staged_path is not None
+        staged = self.root / first.staged_path
+        staged.write_text("TAMPERED-STAGING\n", encoding="utf-8")
+        tampered_inode = staged.stat().st_ino
+
+        blocked = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertFalse(blocked.ok)
+        self.assertIn("different version", blocked.reason)
+        self.assertEqual(staged.read_text(encoding="utf-8"), "TAMPERED-STAGING\n")
+        self.assertEqual(staged.stat().st_ino, tampered_inode)
+        self.assertEqual(
+            (self.root / "knowledge/inbox/tampered.txt").read_text(encoding="utf-8"),
+            SENTINEL + " original\n",
+        )
+        self.assert_content_free(blocked)
+
+    def test_retry_refuses_symlinked_and_non_regular_staged_copies(self) -> None:
+        _, item = self.make_item("knowledge/inbox/linked.txt", SENTINEL + " linked\n")
+        approval = self.local_approval(item)
+        first = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertTrue(first.ok, first)
+        assert first.staged_path is not None
+        staged = self.root / first.staged_path
+        outside = self.base / "outside-staged"
+        outside.mkdir()
+        secret = outside / "secret.txt"
+        secret.write_text("OUTSIDE-STAGED-SENTINEL\n", encoding="utf-8")
+        staged.unlink()
+        staged.symlink_to(secret)
+
+        linked = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertFalse(linked.ok)
+        self.assertIn("symlink", linked.reason)
+        self.assertEqual(
+            secret.read_text(encoding="utf-8"), "OUTSIDE-STAGED-SENTINEL\n"
+        )
+        self.assertTrue(staged.is_symlink())
+        self.assert_content_free(linked)
+
+        staged.unlink()
+        staged.mkdir()
+        directory = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertFalse(directory.ok)
+        self.assertIn("regular file", directory.reason)
+        self.assertTrue(staged.is_dir())
+        self.assert_content_free(directory)
+
+    def test_retry_refuses_a_copy_whose_mode_widens_during_the_read(self) -> None:
+        _, item = self.make_item(
+            "knowledge/inbox/widened.txt", SENTINEL + " widened\n"
+        )
+        approval = self.local_approval(item)
+        first = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertTrue(first.ok, first)
+        assert first.staged_path is not None
+        staged = self.root / first.staged_path
+        staged_name = staged.name
+        inode = staged.stat().st_ino
+        content = staged.read_bytes()
+        real_read = ingestion._read_entry_bytes
+
+        def widen_after_read(
+            parent_fd: int, name: str, max_bytes: int
+        ) -> tuple[bytes | None, str]:
+            data, error = real_read(parent_fd, name, max_bytes)
+            if name == staged_name:
+                os.chmod(staged, 0o644)
+            return data, error
+
+        with patch(
+            "projectbrain.ingestion._read_entry_bytes",
+            side_effect=widen_after_read,
+        ):
+            blocked = stage_raw_input(
+                self.root, Config(), item, approvals=[approval]
+            )
+        self.assertFalse(blocked.ok)
+        self.assertIn("not private", blocked.reason)
+        # The copy is left as it is: the CLI never repairs or overwrites it.
+        self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o644)
+        self.assertEqual(staged.stat().st_ino, inode)
+        self.assertEqual(staged.read_bytes(), content)
+        self.assert_content_free(blocked)
+
+    def test_retry_refuses_a_swapped_private_path(self) -> None:
+        _, item = self.make_item("knowledge/inbox/raced.txt", SENTINEL + " race\n")
+        approval = self.local_approval(item)
+        first = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertTrue(first.ok, first)
+        outside = self.base / "outside-raced"
+        outside.mkdir()
+        (outside / "kept.txt").write_text("OUTSIDE-RACED-SENTINEL\n", encoding="utf-8")
+        real_verify = ingestion._verify_chain_identities
+        calls = {"count": 0}
+
+        def swap_on_second(
+            root: Path,
+            parts: tuple[str, ...],
+            expected: tuple[tuple[int, int], ...],
+        ) -> tuple[bool, str]:
+            calls["count"] += 1
+            if calls["count"] == 2:
+                staging = self.root / PRIVATE_STAGING_DIR
+                renamed = self.root / (PRIVATE_STAGING_DIR + "-real")
+                staging.rename(renamed)
+                staging.symlink_to(outside, target_is_directory=True)
+            return real_verify(root, parts, expected)
+
+        with patch(
+            "projectbrain.ingestion._verify_chain_identities",
+            side_effect=swap_on_second,
+        ):
+            blocked = stage_raw_input(
+                self.root, Config(), item, approvals=[approval]
+            )
+        self.assertEqual(calls["count"], 2)
+        self.assertFalse(blocked.ok)
+        self.assertIn("symlink", blocked.reason)
+        self.assertEqual(
+            sorted(entry.name for entry in outside.iterdir()), ["kept.txt"]
+        )
+        self.assert_content_free(blocked)
+
+
+class LegacyStagingTests(PrivateStagingCase):
+    """A pre-versioning private copy is reused as strictly as a canonical one."""
+
+    def staging_dir(self) -> Path:
+        return self.private_dir(PRIVATE_STAGING_DIR)
+
+    def legacy_copy(
+        self, item: InboxInput, data: bytes, mode: int = 0o600
+    ) -> Path:
+        assert item.input_id is not None
+        target = self.staging_dir() / f"{item.input_id}.txt"
+        target.write_bytes(data)
+        os.chmod(target, mode)
+        return target
+
+    def canonical_copy(
+        self, item: InboxInput, data: bytes, mode: int = 0o600
+    ) -> Path:
+        assert item.input_id is not None and item.digest is not None
+        target = self.staging_dir() / f"{item.input_id}-{item.digest}.txt"
+        target.write_bytes(data)
+        os.chmod(target, mode)
+        return target
+
+    def test_canonical_copy_is_preferred_over_a_legacy_copy(self) -> None:
+        path, item = self.make_item(
+            "knowledge/inbox/both.txt", SENTINEL + " both\n"
+        )
+        approval = self.local_approval(item)
+        content = path.read_bytes()
+        legacy = self.legacy_copy(item, content)
+        canonical = self.canonical_copy(item, content)
+        legacy_inode = legacy.stat().st_ino
+        canonical_inode = canonical.stat().st_ino
+
+        result = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertTrue(result.ok, result)
+        assert result.staged_path is not None
+        self.assertEqual(
+            result.staged_path,
+            f"{PRIVATE_STAGING_DIR}/{item.input_id}-{item.digest}.txt",
+        )
+        self.assertEqual(legacy.stat().st_ino, legacy_inode)
+        self.assertEqual(canonical.stat().st_ino, canonical_inode)
+        self.assertEqual(legacy.read_bytes(), content)
+        self.assertEqual(canonical.read_bytes(), content)
+        self.assertEqual(
+            sorted(entry.name for entry in self.staging_dir().iterdir()),
+            sorted([legacy.name, canonical.name]),
+        )
+        self.assert_content_free(result)
+
+    def test_legacy_copy_is_reused_only_when_it_holds_the_exact_version(self) -> None:
+        path, item = self.make_item(
+            "knowledge/inbox/legacy.txt", SENTINEL + " legacy\n"
+        )
+        approval = self.local_approval(item)
+        content = path.read_bytes()
+        legacy = self.legacy_copy(item, content)
+        legacy_inode = legacy.stat().st_ino
+
+        reused = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertTrue(reused.ok, reused)
+        self.assertEqual(
+            reused.staged_path, f"{PRIVATE_STAGING_DIR}/{item.input_id}.txt"
+        )
+        self.assertEqual(legacy.stat().st_ino, legacy_inode)
+        self.assertEqual(legacy.read_bytes(), content)
+        self.assertEqual(
+            sorted(entry.name for entry in self.staging_dir().iterdir()),
+            [legacy.name],
+        )
+
+    def test_stale_legacy_copy_does_not_block_a_new_version(self) -> None:
+        path, item = self.make_item(
+            "knowledge/inbox/stale.txt", SENTINEL + " current\n"
+        )
+        approval = self.local_approval(item)
+        legacy = self.legacy_copy(item, b"OLDER VERSION\n")
+        legacy_inode = legacy.stat().st_ino
+
+        result = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertTrue(result.ok, result)
+        assert result.staged_path is not None
+        self.assertEqual(
+            result.staged_path,
+            f"{PRIVATE_STAGING_DIR}/{item.input_id}-{item.digest}.txt",
+        )
+        self.assertEqual(legacy.stat().st_ino, legacy_inode)
+        self.assertEqual(legacy.read_bytes(), b"OLDER VERSION\n")
+        canonical = self.root / result.staged_path
+        self.assertEqual(canonical.read_bytes(), path.read_bytes())
+        self.assertEqual(stat.S_IMODE(canonical.stat().st_mode), 0o600)
+
+    def test_legacy_copy_holding_an_older_prefix_version_is_not_misclassified(
+        self,
+    ) -> None:
+        path, item = self.make_item(
+            "knowledge/inbox/appended.txt", SENTINEL + " first\n"
+        )
+        approval = self.local_approval(item)
+        older = SENTINEL.encode("utf-8")
+        legacy = self.legacy_copy(item, older)
+        legacy_inode = legacy.stat().st_ino
+
+        result = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertTrue(result.ok, result)
+        assert result.staged_path is not None
+        self.assertEqual(
+            result.staged_path,
+            f"{PRIVATE_STAGING_DIR}/{item.input_id}-{item.digest}.txt",
+        )
+        self.assertEqual(legacy.stat().st_ino, legacy_inode)
+        self.assertEqual(legacy.read_bytes(), older)
+        self.assertEqual(
+            (self.root / result.staged_path).read_bytes(), path.read_bytes()
+        )
+
+    def test_permissive_copies_are_refused_and_never_chmod_ed(self) -> None:
+        path, item = self.make_item(
+            "knowledge/inbox/permissive.txt", SENTINEL + " open\n"
+        )
+        approval = self.local_approval(item)
+        content = path.read_bytes()
+        legacy = self.legacy_copy(item, content, mode=0o644)
+
+        blocked = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertFalse(blocked.ok)
+        self.assertIn("not private", blocked.reason)
+        self.assertEqual(stat.S_IMODE(legacy.stat().st_mode), 0o644)
+        self.assertEqual(legacy.read_bytes(), content)
+        self.assert_content_free(blocked)
+
+        legacy.unlink()
+        canonical = self.canonical_copy(item, content, mode=0o640)
+        blocked_canonical = stage_raw_input(
+            self.root, Config(), item, approvals=[approval]
+        )
+        self.assertFalse(blocked_canonical.ok)
+        self.assertIn("not private", blocked_canonical.reason)
+        self.assertEqual(stat.S_IMODE(canonical.stat().st_mode), 0o640)
+        self.assertEqual(canonical.read_bytes(), content)
+
+    def test_interrupted_partial_copy_is_reported_and_never_deleted(self) -> None:
+        path, item = self.make_item(
+            "knowledge/inbox/partial.txt", SENTINEL + " partial\n"
+        )
+        approval = self.local_approval(item)
+        content = path.read_bytes()
+        partial = content[: len(content) // 2]
+        canonical = self.canonical_copy(item, partial)
+        inode = canonical.stat().st_ino
+
+        blocked = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertFalse(blocked.ok)
+        self.assertIn("interrupted partial copy", blocked.reason)
+        self.assertEqual(canonical.stat().st_ino, inode)
+        self.assertEqual(canonical.read_bytes(), partial)
+        self.assertEqual(path.read_bytes(), content)
+        self.assert_content_free(blocked)
+
+        canonical.unlink()
+        legacy = self.legacy_copy(item, partial)
+        legacy_inode = legacy.stat().st_ino
+        # A legacy name does not pin a version, so a prefix cannot be told
+        # apart from an older version. The copy is not reused and stays.
+        legacy_result = stage_raw_input(
+            self.root, Config(), item, approvals=[approval]
+        )
+        self.assertTrue(legacy_result.ok, legacy_result)
+        assert legacy_result.staged_path is not None
+        self.assertEqual(
+            legacy_result.staged_path,
+            f"{PRIVATE_STAGING_DIR}/{item.input_id}-{item.digest}.txt",
+        )
+        self.assertEqual(legacy.stat().st_ino, legacy_inode)
+        self.assertEqual(legacy.read_bytes(), partial)
+        self.assertEqual(
+            (self.root / legacy_result.staged_path).read_bytes(), content
+        )
+
+    def test_retry_checks_the_git_state_again(self) -> None:
+        _, item = self.make_item(
+            "knowledge/inbox/tracked-retry.txt", SENTINEL + " git\n"
+        )
+        approval = self.local_approval(item)
+        first = stage_raw_input(self.root, Config(), item, approvals=[approval])
+        self.assertTrue(first.ok, first)
+        assert first.staged_path is not None
+        staged = self.root / first.staged_path
+        inode = staged.stat().st_ino
+        real_tracked = ingestion._git_tracked
+        calls = {"staged": 0}
+
+        def tracked_staged(worktree: Path, relative: str) -> bool:
+            # The first check of the staged path is the guard before the copy
+            # is written or reused. Only the second one, the recheck that
+            # runs on a reuse, reports the path as tracked.
+            if relative == first.staged_path:
+                calls["staged"] += 1
+                if calls["staged"] > 1:
+                    return True
+            return real_tracked(worktree, relative)
+
+        with patch(
+            "projectbrain.ingestion._git_tracked", side_effect=tracked_staged
+        ):
+            blocked = stage_raw_input(
+                self.root, Config(), item, approvals=[approval]
+            )
+        self.assertFalse(blocked.ok)
+        self.assertIn("tracked", blocked.reason)
+        self.assertEqual(calls["staged"], 2)
+        self.assertTrue(staged.is_file())
+        self.assertEqual(staged.stat().st_ino, inode)
+        self.assert_content_free(blocked)
+
+    def test_legacy_reuse_detects_a_swapped_private_path(self) -> None:
+        path, item = self.make_item(
+            "knowledge/inbox/legacy-race.txt", SENTINEL + " race\n"
+        )
+        approval = self.local_approval(item)
+        content = path.read_bytes()
+        self.legacy_copy(item, content)
+        outside = self.base / "outside-legacy"
+        outside.mkdir()
+        (outside / "kept.txt").write_text(
+            "OUTSIDE-LEGACY-SENTINEL\n", encoding="utf-8"
+        )
+        real_verify = ingestion._verify_chain_identities
+        calls = {"count": 0}
+
+        def swap_on_second(
+            root: Path,
+            parts: tuple[str, ...],
+            expected: tuple[tuple[int, int], ...],
+        ) -> tuple[bool, str]:
+            calls["count"] += 1
+            if calls["count"] == 2:
+                staging = self.root / PRIVATE_STAGING_DIR
+                renamed = self.root / (PRIVATE_STAGING_DIR + "-real")
+                staging.rename(renamed)
+                staging.symlink_to(outside, target_is_directory=True)
+            return real_verify(root, parts, expected)
+
+        with patch(
+            "projectbrain.ingestion._verify_chain_identities",
+            side_effect=swap_on_second,
+        ):
+            blocked = stage_raw_input(
+                self.root, Config(), item, approvals=[approval]
+            )
+        self.assertEqual(calls["count"], 2)
+        self.assertFalse(blocked.ok)
+        self.assertIn("symlink", blocked.reason)
+        self.assertEqual(
+            sorted(entry.name for entry in outside.iterdir()), ["kept.txt"]
+        )
+        self.assertEqual(path.read_bytes(), content)
+        self.assert_content_free(blocked)
 
 
 class ArchivePreflightTests(PrivateStagingCase):
@@ -394,7 +868,7 @@ class ArchivePreflightTests(PrivateStagingCase):
         preflight = preflight_archive(self.root, result)
         self.assertTrue(preflight.ok, preflight)
         self.assertEqual(preflight.action, "archive")
-        expected = f"{PRIVATE_ARCHIVE_DIR}/{result.input_id}.txt"
+        expected = f"{PRIVATE_ARCHIVE_DIR}/{result.input_id}-{result.digest}.txt"
         self.assertEqual(preflight.archive_path, expected)
         self.assertFalse((self.root / expected).exists())
         self.assertTrue((self.root / result.staged_path).exists())
@@ -481,7 +955,7 @@ class ArchivePreflightTests(PrivateStagingCase):
 
         result2 = self.staged("knowledge/inbox/second.txt")
         archive_dir = self.root / PRIVATE_ARCHIVE_DIR
-        target_rel = f"{PRIVATE_ARCHIVE_DIR}/{result2.input_id}.txt"
+        target_rel = f"{PRIVATE_ARCHIVE_DIR}/{result2.input_id}-{result2.digest}.txt"
         real_ignored = ingestion._git_ignored
         swapped = {"done": False}
 
@@ -502,6 +976,116 @@ class ArchivePreflightTests(PrivateStagingCase):
         self.assertEqual(list(outside.iterdir()), [secret])
         self.assertTrue((self.root / result2.staged_path).exists())
         self.assert_content_free(raced)
+
+    def test_archive_preflight_refuses_a_widened_staged_copy(self) -> None:
+        result = self.staged("knowledge/inbox/widened-archive.txt")
+        staged_path = self.root / result.staged_path
+        content = staged_path.read_bytes()
+        os.chmod(staged_path, 0o644)
+        inode = staged_path.stat().st_ino
+
+        preflight = preflight_archive(self.root, result)
+        self.assertFalse(preflight.ok)
+        self.assertIn("not private", preflight.reason)
+        self.assertFalse((self.root / PRIVATE_ARCHIVE_DIR).exists())
+        # The untrusted copy is never repaired, overwritten or removed.
+        self.assertEqual(stat.S_IMODE(staged_path.stat().st_mode), 0o644)
+        self.assertEqual(staged_path.stat().st_ino, inode)
+        self.assertEqual(staged_path.read_bytes(), content)
+        self.assertTrue((self.root / result.source_path).exists())
+        self.assert_content_free(preflight)
+
+    def test_archive_preflight_refuses_a_copy_widened_during_the_read(self) -> None:
+        result = self.staged("knowledge/inbox/widened-read.txt")
+        staged_path = self.root / result.staged_path
+        content = staged_path.read_bytes()
+        identity = (staged_path.stat().st_dev, staged_path.stat().st_ino)
+        real_read_fd = ingestion._read_fd
+
+        def widen_after_read(fd: int, max_bytes: int) -> bytes:
+            data = real_read_fd(fd, max_bytes)
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) == identity:
+                os.chmod(staged_path, 0o644)
+            return data
+
+        with patch(
+            "projectbrain.ingestion._read_fd", side_effect=widen_after_read
+        ):
+            preflight = preflight_archive(self.root, result)
+        self.assertFalse(preflight.ok)
+        self.assertIn("not private", preflight.reason)
+        self.assertFalse((self.root / PRIVATE_ARCHIVE_DIR).exists())
+        self.assertEqual(stat.S_IMODE(staged_path.stat().st_mode), 0o644)
+        self.assertEqual(staged_path.read_bytes(), content)
+        self.assertTrue((self.root / result.source_path).exists())
+        self.assert_content_free(preflight)
+
+    def test_archive_preflight_refuses_a_copy_swapped_during_the_read(self) -> None:
+        result = self.staged("knowledge/inbox/swapped-read.txt")
+        staged_path = self.root / result.staged_path
+        content = staged_path.read_bytes()
+        identity = (staged_path.stat().st_dev, staged_path.stat().st_ino)
+        real_read_fd = ingestion._read_fd
+
+        def replace_after_read(fd: int, max_bytes: int) -> bytes:
+            data = real_read_fd(fd, max_bytes)
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) == identity:
+                replacement = staged_path.with_name(staged_path.name + ".swap")
+                replacement.write_bytes(content)
+                os.chmod(replacement, 0o600)
+                os.replace(replacement, staged_path)
+            return data
+
+        with patch(
+            "projectbrain.ingestion._read_fd", side_effect=replace_after_read
+        ):
+            preflight = preflight_archive(self.root, result)
+        self.assertFalse(preflight.ok)
+        self.assertIn("changed", preflight.reason)
+        self.assertFalse((self.root / PRIVATE_ARCHIVE_DIR).exists())
+        self.assertEqual(staged_path.read_bytes(), content)
+        self.assertTrue((self.root / result.source_path).exists())
+        self.assert_content_free(preflight)
+
+
+class PrivateDirectoryModeTests(PrivateStagingCase):
+    """An existing private directory is used only when it is private."""
+
+    def test_staging_refuses_a_group_readable_staging_directory(self) -> None:
+        _, item = self.make_item("knowledge/inbox/mode.txt", SENTINEL + " mode\n")
+        staging = self.private_dir(PRIVATE_STAGING_DIR)
+        os.chmod(staging, 0o755)
+
+        blocked = stage_raw_input(
+            self.root, Config(), item, approvals=[self.local_approval(item)]
+        )
+        self.assertFalse(blocked.ok)
+        self.assertIn("not private", blocked.reason)
+        # The mode of an existing private directory is never changed.
+        self.assertEqual(stat.S_IMODE(staging.stat().st_mode), 0o755)
+        self.assertEqual(list(staging.iterdir()), [])
+        self.assertEqual(
+            (self.root / "knowledge/inbox/mode.txt").read_text(encoding="utf-8"),
+            SENTINEL + " mode\n",
+        )
+        self.assert_content_free(blocked)
+
+    def test_staging_refuses_a_group_readable_private_root(self) -> None:
+        _, item = self.make_item("knowledge/inbox/root.txt", SENTINEL + " root\n")
+        private_root = self.root / PRIVATE_DIR
+        private_root.mkdir(exist_ok=True)
+        os.chmod(private_root, 0o755)
+
+        blocked = stage_raw_input(
+            self.root, Config(), item, approvals=[self.local_approval(item)]
+        )
+        self.assertFalse(blocked.ok)
+        self.assertIn("not private", blocked.reason)
+        self.assertEqual(stat.S_IMODE(private_root.stat().st_mode), 0o755)
+        self.assertFalse((private_root / "inbox").exists())
+        self.assert_content_free(blocked)
 
 
 class ConsentTests(PrivateStagingCase):

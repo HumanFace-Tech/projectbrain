@@ -55,9 +55,30 @@ The bundled skill directs the curator to:
 
 These are prompt/workflow boundaries, not OS-enforced isolation. A harness with broad file or network access can exceed them. Use an isolated worktree or appropriately constrained container when edits or data access must be limited. Review the actual diff regardless of the model's report.
 
+## The shared guard runs before any model
+
+Every curation mode launches a model: `initial`, `inbox`, `changes`, `lint`, and `full`. All of them pass through one guard before anything is launched. The guard classifies the configured inbox and refuses the run when any of the following holds:
+
+- a raw input is still present in the inbox;
+- an inbox item is blocked, because a blocked item is kept out of the manifest but is still readable in the repository;
+- the inbox scan was incomplete or truncated, so the input set cannot be verified;
+- `.projectbrain-private` exists in the repository, including as a dangling symlink, whatever it contains.
+
+A refusal reports counts and fixed reasons only. No raw file name and no raw content reaches a message, a prompt, a manifest, or a log. A refusal creates no manifest, takes no lock, and launches no harness. No flag overrides it, and the guard never moves, copies, or deletes anything.
+
+The guard runs twice: once while the plan is built, and once after the exclusive lock is taken and before the manifest is written. A raw drop, a blocked item, or a private directory that appears between preview and run stops the run instead of reaching the harness.
+
+`pb lint` stays available. It is deterministic, launches no model, and reads no private material, so it keeps working while curation is refused. A mode with no eligible work also stays available once the guard passes: it reports that there is no pending work and launches nothing.
+
+The guard is a check on the repository as it is at that moment, not an isolation boundary. A process that does not cooperate can write a raw file or create a private directory after the check, and a harness launched with the repository root can read whatever is there. The bundled prompt forbids reading raw drops, private staged copies, and archived copies, and says plainly that this rule is a duty and not a sandbox. Use an isolated worktree or container when the boundary has to be real.
+
+The remedy is manual and outside the tool: move raw material out of the repository, or delete it. Project Brain never moves, copies, or deletes raw input. Keep private material outside the repository as well, because the private storage directory is inside it and its presence stops every model-backed run.
+
 ## Native curation
 
 OpenCode installation includes `/curate` and the `project-brain-curator` agent. Use `/curate initial`, `/curate inbox`, `/curate changes`, `/curate lint`, or `/curate full`. OpenCode runs with the active native model and runtime permissions.
+
+Native curation bypasses the CLI guard. `/curate` and `/project-brain` do not classify the inbox and do not check for private storage, so a native run can reach raw drops and private copies that the CLI would have refused. Native curation is unsupported for private workflows: do not run it in a repository that holds raw drops, staged copies, archived copies, or a private storage directory. Use the CLI there, and treat a native run as an operator decision about the harness's own permissions.
 
 Hermes uses the installed Agent Skills-compatible skill as `/project-brain MODE`, for example `/project-brain initial`. Hermes does not receive a fabricated custom named-agent runtime. Native skill invocation uses the active Hermes model and inherited tool permissions.
 
@@ -87,6 +108,73 @@ pb capture --summary 'Approved durable finding' --source src/module.py
 Each item gets a `capture-UUID` identifier and `status: pending`. Source paths must remain in the repository and cannot point through symlinks or known secret locations. The command does not prove that the summary was approved or accurate, and it never scrapes a transcript. Keep raw conversations and private evidence outside versioned knowledge.
 
 The curator verifies claims against original evidence. It should acknowledge only fully reconciled captures, and leave a capture pending if any material claim remains unresolved. Do not mark every item processed because a model process returned zero.
+
+## Raw input stays out of the harness
+
+A raw drop is unvetted private material. The CLI sends raw bytes nowhere, but it cannot hide a file that is already in the repository: a harness launched with the repository root can read it, whatever the prompt says. A prompt is a duty, not a sandbox, so the CLI does not rely on one. The shared guard described above is what the CLI relies on instead: no model-backed mode starts while raw or blocked input, an incomplete scan, or private storage is reachable in the repository.
+
+The remedy is manual and outside the tool: move the raw file out of the repository, or delete it yourself. Project Brain never moves, copies, or deletes raw input. The bundled skill and prompt forbid reading raw drops, private staged copies, and archived copies, and they say plainly that this rule is not enforced by an operating-system boundary. Use an isolated worktree or container when the boundary has to be real.
+
+## Inbox journal transitions
+
+The CLI records durable inbox transitions in a private journal at `.projectbrain-private/inbox/journal.json`. The journal stores metadata only: input IDs, content digests, repository-relative paths, state names and fixed reasons. It never stores raw input bytes or message content.
+
+| Command | Effect |
+| --- | --- |
+| `pb journal list` | Show journaled input versions and their states. Read-only: it creates no private storage. |
+| `pb journal stage <path> --approve-local` | Copy one raw inbox input into private staging and journal it as pending. |
+| `pb journal record <path>` | Journal one inbox item that needs no staging, such as a capture receipt or a blocked input. |
+| `pb journal begin <input-id> <digest>` | Mark one journaled input version as processing. |
+| `pb journal unresolved <input-id> <digest>` | Mark one processing input version as unresolved without acknowledging it. |
+| `pb journal acknowledge <input-id> <digest> --reviewed-cataloged --reviewed-citations --reviewed-semantic --reviewed-lint --reviewed-diff` | Acknowledge one reviewed input version. |
+| `pb journal archive <input-id> <digest>` | Finish the archive transition for one acknowledged input version. |
+| `pb journal recover` | Finish archive transitions for acknowledged input versions only. |
+
+Staging is explicit. `pb journal stage` refuses to run without `--approve-local`, and it copies the raw file into private staging that Git must already ignore and must not track. The inbox source file itself must not be tracked by Git either. Staged bytes stay local: they are never sent to a model, never embedded in a prompt or manifest, and never printed. The staging flag is a per-input approval for a local destination; it is not a model-access approval.
+
+Private storage has to be ignored by Git before a staging or archive transition can run. The rule is one exact line that covers the whole private directory: `.projectbrain-private/`. Project Brain never edits `.gitignore`, `.git/info/exclude` or any other ignore rule, and it never stages a path for you; you apply the rule by hand. When the rule is missing, the transition stops with `private storage is not ignored by Git` and names the exact line to add. The message carries no file name and no content.
+
+Try the rule out in a disposable repository before you apply it to a real one:
+
+```sh
+git init -q disposable-repo
+cd disposable-repo
+printf '.projectbrain-private/\n' >> .gitignore
+```
+
+The disposable repository holds nothing but the ignore rule, so there is nothing to clean up afterwards. Use `.git/info/exclude` instead when the rule has to stay local to your machine.
+
+Private staging and archive names are keyed by the input ID and the full content digest, so a changed version of the same file is staged and archived beside the earlier version instead of overwriting it. Records staged before that naming was introduced still verify against their stored path.
+
+Private copies are created with mode `0600` and are never rewritten. Every staging attempt, including a retry that reuses an existing copy, checks again that the private storage and the inbox source stay ignored and untracked by Git, and it verifies that the private path was not swapped underneath it. A copy that a group or any other user can read is refused with `staging destination is not private`; the CLI never changes the permissions of a file it did not create. The permissions and the identity of an existing copy are re-checked after it was read, so a copy that is widened or swapped while it is being checked is refused instead of reused.
+
+Private directories follow the same rule. The staging and archive directories are created with mode `0700`, and a directory that already exists and is readable by a group or any other user fails the transition with `private directory is not private`. The CLI never changes the mode of a directory it did not create, so the block stays until an operator fixes the permissions by hand. The repository root and the directories above the private storage are outside this rule.
+
+The digest-keyed name is preferred. A copy left under the pre-versioning name is reused only when it still holds the exact version and passes the same checks as the digest-keyed copy, so a stale, swapped or permissive legacy copy is refused instead of trusted. A legacy copy that holds an older version is left in place for review, and the digest-keyed copy is used for the current version. The legacy name does not pin a version, so a leftover legacy copy is never reported as an interrupted partial copy; only the digest-keyed name can carry that classification.
+
+An unsafe legacy entry blocks the attempt instead of being reused. When no digest-keyed copy exists for that version, a pre-versioning copy that is a symlink, is not a regular file, is unreadable or inaccessible, or is readable by a group or any other user is refused with a fixed reason such as `legacy staging destination is not private`, and the staging attempt stops there. The CLI never repairs, replaces or removes that entry, so the block stays until an operator inspects the private directory and resolves it by hand, then stages again. An unsafe digest-keyed copy blocks the attempt in the same way and stays in place for the same operator-reviewed resolution.
+
+A process that dies while writing a private copy leaves the partial file behind. The next attempt reports `staging destination holds an interrupted partial copy` and stops. The CLI never deletes or overwrites that file, because it cannot tell an interrupted write apart from a file somebody else put there. Recovery is manual and operator-reviewed: inspect the leftover copy, remove it yourself, and stage again. When the inbox source is gone as well, the CLI cannot compare the leftover copy with the original at all, so the copy stays blocked until an operator resolves it by hand.
+
+Acknowledgment is explicit too. All five `--reviewed-*` flags are required, so the CLI cannot acknowledge an input by omission. They record that a human or curator reviewed the catalog entry, the citations, the meaning, the lint result and the diff. The flags are assertions, not proof of review. The CLI also runs structural lint before the transition and refuses to acknowledge while lint fails. A successful `pb curate --run`, a harness exit code, or a passing lint never acknowledges anything on its own; curation does not write journal transitions, and the reviewer drives `begin`, `acknowledge` and `archive` by hand.
+
+The lint that gates acknowledgment is the same global structural lint that `pb lint` runs over the whole configured knowledge directory, not a check scoped to the input being acknowledged. One issue anywhere in the knowledge tree blocks the acknowledgment, including a malformed capture receipt that belongs to a different input. The check stays conservative and fails closed: fix the reported issue first, or acknowledge later.
+
+Keep the inbox source file in place until the archive transition has finished. `begin` and `acknowledge` verify the digest of the source, so a source that was moved or deleted before the archive blocks them. The archive is built from the verified private staged copy, so once `pb journal archive` has succeeded the archived bytes are the acknowledged version and the source file can be moved or deleted by hand.
+
+Archiving copies the staged bytes into `.projectbrain-private/inbox/archive/`. It never overwrites an existing archive and never deletes the inbox source file. The archive is built from the acknowledged digest in the verified private staged copy, so a later edit of the inbox source neither changes the archived bytes nor blocks the archive; the newer source content stays where the operator put it. `pb journal recover` finishes only that archive transition for already acknowledged inputs; it never acknowledges, never re-runs curation, and never resynthesizes an input. It does not retry the cleanup of an already archived record, which is done with `pb journal archive <input-id> <digest>`. Capture receipts need no staging and cannot be archived; the archive transition applies to raw inputs only.
+
+An existing archive destination is never overwritten. It is accepted only when it is a private regular file that holds the exact acknowledged digest, which is what lets an interrupted archive finish on the next run. A destination that is a symlink, is not a regular file, is readable by a group or any other user, or holds other content is refused, and the file that is already there is left exactly as it was.
+
+The staged copy that the archived copy replaced is removed after the transition. It is removed only when it still holds the archived version and still is the same entry, and the entry is checked again immediately before it is removed, so a copy that was swapped or widened in the meantime is left in place for review. A removal that fails is reported in the `cleanup_error` field of the command result and as a content-free warning on stderr, while the journal keeps the archived state, so the archive stays truthful. The removal is retried with the same `pb journal archive <input-id> <digest>` command, which checks the archived copy again and tries the removal again.
+
+Each command prints JSON metadata and exits non-zero with a `pb:` message when a transition is refused. `pb journal list` is read-only: it never creates the private directory, the lock file or the journal, it never changes Git state, and it reports an absent journal as an empty list. `pb journal recover` is the exception; it creates the private journal storage when it does not exist yet, so treat it as a local state operation. Creating that storage also stops every model-backed curation run until it is moved out of the repository. Journal states are not part of `pb status` yet.
+
+The journal file is bounded. It holds at most 1,000,000 bytes, at most 5,000 records, and at most 64 state transitions per record, and one record describes an input of at most 1,000,000 bytes. The caps are exact: a journal that sits on a cap is still readable, and a transition beyond a cap is refused. The toolkit never compacts the journal and never drops a record. An acknowledged or archived version stays in the journal, no transition removes another record, and there is no command that prunes it. When a cap is reached, the transition fails closed with a fixed reason such as `journal record limit reached`, `journal history limit reached`, or `journal is too large`, the journal keeps every record it had, and the recovery is operator-reviewed: inspect the private journal by hand, decide which versions are finished, and act on the file yourself.
+
+The journal decides what is still work: an input version the journal already acknowledged or archived is not selected again, and the same input ID with a changed digest is a new version that is selected again. The lookup is read-only, and a journal that cannot be read or parsed fails closed instead of reporting an empty one. The reader checks the same Git worktree root the writer checks, so a path that is not the worktree root fails closed instead of reporting an empty journal.
+
+The journal lives in private storage inside the repository, and the shared guard refuses every model-backed run while `.projectbrain-private` exists. A repository that already holds a journal therefore cannot produce a curation plan, and the acknowledged-version exclusion is observable through the read-only pending listing rather than through a curation run. Journal and staging are local-review workflows.
 
 ## What `lint` checks
 

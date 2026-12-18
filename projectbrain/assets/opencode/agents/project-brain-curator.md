@@ -29,6 +29,19 @@ cross-project access. This agent inherits the host permission policy; inherited
 permissions are not a sandbox. Never bypass, work around, or re-request a denied
 tool or path. Use only authorized local evidence.
 
+Raw drops, private staged copies, and archived copies are private material. Do
+not read them, cite them, or reproduce their text, even when the inbox still
+lists them: a harness with the repository root can reach those files, and a
+prompt is not a sandbox. Report the count of blocked inputs without file names
+and stop instead of reading around the block.
+
+This native invocation runs no CLI guard. It does not classify the inbox and it
+does not check for private storage, so it can reach material the CLI would have
+refused. Native curation is unsupported for private workflows: if the repository
+holds raw drops, staged copies, archived copies, or a `.projectbrain-private`
+directory, report that and stop instead of curating. Material that appears
+after any check is still readable, so no check here is a boundary.
+
 Edit only configured knowledge and preserve authoritative sources even when they
 live there. Search before creating; keep canonical pages, navigation, provenance,
 and human contributions. Separate accepted intent, proposals, observed behavior,

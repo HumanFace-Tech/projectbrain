@@ -3,29 +3,44 @@
 Create one sanitized record for reviewed evidence. Choose a contained project-local
 catalog location first, then link claims to the record from canonical pages. This
 template is a schema guide, not evidence. Replace every placeholder with verified
-information or `unknown`; remove fields that do not apply. Do not include intake
-identifiers, content digests, raw paths, transcript text, quotations, private
-details, or reconstructed dialogue.
+information or `unknown`; keep the fields the structural lint requires and drop
+only the optional ones that do not apply. Do not include intake identifiers,
+content digests, raw paths, transcript text, quotations, private details, or
+reconstructed dialogue.
 
 ## Record fields
 
-Use the following fields at the top of each record:
+Use the following fields at the top of each record. `id`, `title`, `type` and
+`status` are required by structural lint. Replace the placeholders with valid
+values before running `pb lint`:
 
 ```yaml
 id: source-<sanitized-stable-catalog-id>
+title: <sanitized-title>
+type: concept
+status: current
 kind: <verified-source-kind-or-unknown>
 date: <verified-date-or-unknown>
 participants: unknown
 summary: <sanitized-summary>
-status: <reviewed-or-unresolved>
 ```
 
 `id` is a stable catalog identifier. Generate it independently of private intake
 identifiers, content, paths, dates, and participant names. Preserve it across
-edits. Keep intake identity, content digests, and version transitions in private
-lifecycle state, not in this catalog record. Record a date or participant only
-when verified and permitted for retention. Use `participants: unknown` when no
-names can be safely established.
+edits. It must be a lowercase slug: lowercase letters, digits, and single
+dashes. Keep intake identity, content digests, and version transitions in
+private lifecycle state, not in this catalog record. Record a date or
+participant only when verified and permitted for retention. Use
+`participants: unknown` when no names can be safely established.
+
+`title` is a short sanitized label for the record. `type` must be one of the
+schema types; use `concept` for a catalog record, because the other types
+describe canonical project pages rather than source records. `status` must be
+one of the schema statuses: use `current` for a reviewed record and `draft`
+while any claim is still unresolved. Never drop `id`, `title`, `type` or
+`status`. `kind`, `date`, `participants` and `summary` are additional sanitized
+fields; drop one of them when it does not apply, and use `unknown` instead of a
+guess.
 
 Use the private lifecycle metadata to establish whether inputs are duplicates or
 changed versions. If useful to readers, link duplicate catalog entries using

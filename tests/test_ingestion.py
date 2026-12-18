@@ -8,9 +8,10 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from projectbrain import ingestion
+from projectbrain.cli import main
 from projectbrain.curation import curation_plan, pending_inbox, run_curation
 from projectbrain.errors import ProjectBrainError
 from projectbrain.ingestion import (
@@ -20,6 +21,22 @@ from projectbrain.ingestion import (
     verify_input_digest,
 )
 from projectbrain.repository import Config, capture, initialize
+
+HARNESS_COMMANDS = {"opencode", "hermes"}
+
+
+@contextlib.contextmanager
+def patched_harness_run(**mock_kwargs: object):
+    real_run = subprocess.run
+    harness = Mock(**mock_kwargs)
+
+    def dispatch(argv: list[str], *args: object, **kwargs: object):
+        if argv and argv[0] in HARNESS_COMMANDS:
+            return harness(argv, *args, **kwargs)
+        return real_run(argv, *args, **kwargs)
+
+    with patch("projectbrain.curation.subprocess.run", new=dispatch):
+        yield harness
 
 
 class InboxCase(unittest.TestCase):
@@ -168,7 +185,6 @@ class ClassificationTests(InboxCase):
 
         with patch("projectbrain.ingestion.MAX_INPUT_BYTES", 512):
             scan = classify_inbox(self.root, Config())
-            plan = curation_plan(self.root, "inbox", Config())
 
         by_path = {item.path: item for item in scan.inputs}
         self.assertEqual(scan.complete, True)
@@ -200,15 +216,36 @@ class ClassificationTests(InboxCase):
 
         expected_inputs = sorted([self.relative(receipt), self.relative(nested)])
         self.assertEqual(pending_inbox(self.root, Config()), expected_inputs)
+
+        # Raw material in the inbox stays reachable for a harness launched with
+        # the repository root, so inbox curation is refused outright.
+        with self.assertRaises(ProjectBrainError) as refusal:
+            curation_plan(self.root, "inbox", Config())
+        self.assertIn("inbox curation refused", str(refusal.exception))
+        for forbidden in (
+            "RAW-SENTINEL", "RAW-TITLE-SENTINEL", "OUTSIDE-SENTINEL",
+            self.relative(raw_text), self.relative(binary),
+            self.relative(symlink_file),
+        ):
+            self.assertNotIn(forbidden, str(refusal.exception))
+
+        private = self.base / "private"
+        private.mkdir()
+        for raw in (
+            raw_text, raw_markdown, frontmatter_markdown, invalid_utf8,
+            binary, unsupported, oversized, symlink_file, symlink_dir,
+            malformed,
+        ):
+            raw.rename(private / raw.name)
+
+        plan = curation_plan(self.root, "inbox", Config())
         self.assertEqual(plan.inputs, expected_inputs)
         self.assertEqual(plan.input_digests, {
             self.relative(receipt): hashlib.sha256(receipt.read_bytes()).hexdigest(),
             self.relative(nested): hashlib.sha256(nested.read_bytes()).hexdigest(),
         })
-        self.assertIn("blocked", plan.review)
         self.assertNotIn(self.relative(binary), plan.review)
         self.assertNotIn(self.relative(symlink_file), plan.review)
-        self.assertIn("raw drop(s) remain pending", plan.review)
         self.assertNotIn(self.relative(raw_text), plan.inputs)
         self.assertNotIn(self.relative(raw_markdown), plan.inputs)
         self.assertNotIn(self.relative(frontmatter_markdown), plan.inputs)
@@ -241,7 +278,7 @@ class ClassificationTests(InboxCase):
         plan = curation_plan(self.root, "inbox", Config())
         receipt.write_text(receipt.read_text(encoding="utf-8") + "\nLater edit.\n",
                            encoding="utf-8")
-        with patch("projectbrain.curation.subprocess.run") as run:
+        with patched_harness_run() as run:
             with self.assertRaisesRegex(ProjectBrainError, "digest changed"):
                 run_curation(plan, confirmed=True)
             run.assert_not_called()
@@ -267,18 +304,23 @@ class ClassificationTests(InboxCase):
         raw = self.write_text(
             "knowledge/inbox/meeting.txt", "RAW-SENTINEL approved minutes\n"
         )
-        plan = curation_plan(self.root, "inbox", Config())
-        self.assertTrue(plan.no_work)
-        self.assertEqual(plan.inputs, [])
-        self.assertEqual(plan.input_digests, {})
-        self.assertIn("raw drop(s) remain pending", plan.review)
-        self.assertNotIn("RAW-SENTINEL", plan.review)
-        self.assertNotIn(self.relative(raw), plan.prompt)
-        with contextlib.redirect_stdout(io.StringIO()), \
-                patch("projectbrain.curation.subprocess.run") as run:
-            self.assertEqual(run_curation(plan, confirmed=True), 0)
-            run.assert_not_called()
+        with self.assertRaises(ProjectBrainError) as refusal:
+            curation_plan(self.root, "inbox", Config())
+        self.assertIn("inbox curation refused", str(refusal.exception))
+        self.assertNotIn("RAW-SENTINEL", str(refusal.exception))
+        self.assertNotIn(self.relative(raw), str(refusal.exception))
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                patch("projectbrain.cli.run_curation") as launch:
+            code = main(["--root", str(self.root), "curate", "inbox", "--run", "--yes"])
+        self.assertEqual(code, 1)
+        self.assertIn("inbox curation refused", err.getvalue())
+        self.assertNotIn("RAW-SENTINEL", err.getvalue())
+        self.assertNotIn(self.relative(raw), err.getvalue())
+        launch.assert_not_called()
         self.assertFalse((self.root / ".projectbrain.lock").exists())
+        self.assertEqual(list(self.root.glob(".projectbrain-curation-*")), [])
 
     def test_parent_symlink_swap_is_blocked_without_reading_outside(self) -> None:
         receipt = capture(self.root, "Approved summary", [])
@@ -408,6 +450,45 @@ class ClassificationTests(InboxCase):
         with patch("projectbrain.ingestion.MAX_INBOX_ENTRIES", 1), \
                 self.assertRaisesRegex(ProjectBrainError, "incomplete"):
             pending_inbox(self.root, Config())
+
+
+class SharedClassificationTests(InboxCase):
+    def test_classify_bytes_describes_a_file_like_the_scan_describes_it(self) -> None:
+        receipt = capture(self.root, "Approved summary", [])
+        relative = self.relative(receipt)
+        data = receipt.read_bytes()
+        scan = classify_inbox(self.root, Config())
+        record = next(item for item in scan.inputs if item.path == relative)
+        shared = ingestion.classify_bytes(relative, receipt.name, data)
+        self.assertEqual(shared, record)
+
+    def test_classify_bytes_describes_a_raw_drop_like_the_scan_describes_it(self) -> None:
+        relative = "knowledge/inbox/notes.md"
+        data = b"Plain drop.\n"
+        self.write_bytes(relative, data)
+        scan = classify_inbox(self.root, Config())
+        record = next(item for item in scan.inputs if item.path == relative)
+        shared = ingestion.classify_bytes(relative, "notes.md", data)
+        self.assertEqual(shared, record)
+        self.assertEqual(shared.kind, "raw")
+        self.assertEqual(shared.status, "pending")
+
+    def test_the_duplicate_scan_is_not_part_of_the_shared_classifier(self) -> None:
+        receipt = capture(self.root, "Approved summary", [])
+        duplicate = self.root / "knowledge/inbox/duplicate.md"
+        duplicate.write_bytes(receipt.read_bytes())
+        data = receipt.read_bytes()
+        shared = ingestion.classify_bytes(
+            self.relative(receipt), receipt.name, data
+        )
+        self.assertEqual(shared.status, "pending")
+        self.assertEqual(shared.reason, "")
+        scan = classify_inbox(self.root, Config())
+        record = next(
+            item for item in scan.inputs if item.path == self.relative(receipt)
+        )
+        self.assertEqual(record.status, "blocked")
+        self.assertEqual(record.reason, "duplicate receipt id")
 
 
 if __name__ == "__main__":

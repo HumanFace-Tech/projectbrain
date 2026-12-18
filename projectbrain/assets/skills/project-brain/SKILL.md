@@ -51,6 +51,15 @@ when decisions or specifications matter. Templates are optional starting points:
   dependencies, or alter provider settings. Prompts are not a sandbox; a disposable
   worktree/container is the operator's hard-isolation option. Inherited harness
   permissions are not a sandbox either, and a denial is never bypassed.
+- Never read raw drops, private staged copies, or archived copies, and never copy
+  their text into knowledge, a manifest, a prompt, a log, or a citation. A harness
+  with the repository root can reach them whatever the prompt says. When private
+  material blocks the work, report the count of blocked inputs without file names
+  and stop. The CLI refuses every model-backed run while raw or blocked inbox
+  input, an incomplete inbox scan, or a `.projectbrain-private` directory is
+  present; native curation runs no such guard, so it is unsupported for private
+  workflows. Material that appears after any check is still readable, so no
+  check is a boundary.
 - Validate with `pb lint --root .` and review the actual diff before acknowledging
   reconciled inputs. Unresolved inputs stay pending. Retain and report partial
   changes on failure; never reset them. A no-change result is valid.

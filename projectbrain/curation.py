@@ -8,9 +8,15 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import inbox_journal
 from .discovery import discover_candidates
 from .errors import ProjectBrainError, git_run
-from .ingestion import InboxPreflight, classify_inbox, verify_input_digest
+from .ingestion import (
+    PRIVATE_DIR,
+    InboxPreflight,
+    classify_inbox,
+    verify_input_digest,
+)
 from .installer import ASSETS, literal_text
 from .repository import (
     CONFIG_NAME,
@@ -19,6 +25,7 @@ from .repository import (
     Config,
     check_config,
     discover_full,
+    load_config,
     read_text,
     secret_name,
 )
@@ -27,6 +34,24 @@ from .validation import validate
 
 MODES = ("initial", "inbox", "changes", "lint", "full")
 MANIFEST_PLACEHOLDER = "<PROJECT_BRAIN_INPUT_MANIFEST>"
+GUARD_RAW_REFUSAL = (
+    "{mode} curation refused: {raw} raw and {blocked} blocked inbox input(s) are "
+    "still present in the configured inbox. A harness launched with the repository "
+    "root can read those files, and a prompt is not a sandbox. Move them out of "
+    "the repository or delete them yourself; Project Brain never moves, copies, or "
+    "deletes raw input."
+)
+GUARD_PRIVATE_REFUSAL = (
+    "{mode} curation refused: private storage ({private_dir}) exists in the "
+    "repository. A harness launched with the repository root can read it whatever "
+    "the prompt says, so no model is launched while it is there. Review that "
+    "material locally, and keep private storage outside the repository when a "
+    "model must run."
+)
+GUARD_SCAN_REFUSAL = (
+    "{mode} curation refused: the inbox scan is incomplete ({reason}), so the "
+    "input set cannot be verified and no model is launched."
+)
 
 
 @dataclass(frozen=True)
@@ -52,9 +77,107 @@ def _inbox_preflight(root: Path, config: Config) -> InboxPreflight:
     return scan
 
 
+def _acknowledged_versions(root: Path) -> set[tuple[str, str]]:
+    """Exact input versions that the journal already acknowledged or archived."""
+    records = inbox_journal.journal_records_readonly(root)
+    return {
+        (record.input_id, record.digest)
+        for record in records
+        if record.state in {"acknowledged", "archived"}
+        and record.digest is not None
+    }
+
+
+def _raw_inbox_count(scan: InboxPreflight) -> int:
+    return sum(1 for item in scan.inputs if item.kind == "raw")
+
+
+def _private_storage_present(root: Path) -> bool:
+    """Report whether private storage exists in the repository, symlinks included."""
+    try:
+        (root / PRIVATE_DIR).lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _model_run_guard(root: Path, config: Config, mode: str) -> InboxPreflight:
+    """Refuse a model-backed run while raw or private material is reachable.
+
+    The same guard covers every model-backed mode. It runs before any prompt or
+    manifest exists and again after the lock is taken, so material that appears
+    between preview and run stops the run. A refusal reports counts only: no raw
+    file name and no raw content ever reaches a message, and nothing is
+    launched.
+    """
+    scan = classify_inbox(root, config)
+    if not scan.complete:
+        raise ProjectBrainError(
+            GUARD_SCAN_REFUSAL.format(
+                mode=mode, reason=scan.reason or "limit reached"
+            )
+        )
+    raw = _raw_inbox_count(scan)
+    blocked = sum(1 for item in scan.inputs if item.blocked)
+    if raw or blocked:
+        raise ProjectBrainError(
+            GUARD_RAW_REFUSAL.format(mode=mode, raw=raw, blocked=blocked)
+        )
+    if _private_storage_present(root):
+        raise ProjectBrainError(
+            GUARD_PRIVATE_REFUSAL.format(mode=mode, private_dir=PRIVATE_DIR)
+        )
+    return scan
+
+
+def _inbox_selection(
+    root: Path, config: Config
+) -> tuple[list[str], dict[str, str], str]:
+    """Select model-eligible receipts that are not already acknowledged.
+
+    The journal is read without creating private storage, so a preview stays
+    read-only. A journal that cannot be read fails closed.
+    """
+    scan = _inbox_preflight(root, config)
+    acknowledged = _acknowledged_versions(root)
+    selected = [
+        item for item in scan.inputs
+        if item.eligible_for_model
+        and (item.input_id, item.digest) not in acknowledged
+    ]
+    inputs = [item.path for item in selected]
+    digests = {
+        item.path: item.digest for item in selected if item.digest is not None
+    }
+    review_parts = []
+    blocked = [item for item in scan.inputs if item.blocked]
+    if blocked:
+        review_parts.append(
+            f"Inbox preflight blocked {len(blocked)} unsafe input(s); "
+            "review them locally before retrying"
+        )
+    skipped = sum(
+        1 for item in scan.inputs
+        if item.eligible_for_model
+        and (item.input_id, item.digest) in acknowledged
+    )
+    if skipped:
+        review_parts.append(
+            f"{skipped} acknowledged input version(s) are excluded from this run"
+        )
+    return inputs, digests, "; ".join(review_parts)
+
+
 def pending_inbox(root: Path, config: Config) -> list[str]:
     scan = _inbox_preflight(root, config)
-    return [item.path for item in scan.inputs if item.eligible_for_model]
+    acknowledged = _acknowledged_versions(root)
+    return [
+        item.path for item in scan.inputs
+        if item.eligible_for_model
+        and (item.input_id, item.digest) not in acknowledged
+    ]
 
 
 def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
@@ -63,6 +186,7 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
         raise ProjectBrainError(f"unknown curation mode: {mode}")
     if not (root / CONFIG_NAME).is_file():
         raise ProjectBrainError("run pb init before curate")
+    _model_run_guard(root, config, mode)
     harness = config.harness or "opencode"
     if config.provider and harness != "hermes":
         raise ProjectBrainError("provider is Hermes-only; OpenCode model must be provider/model")
@@ -72,29 +196,7 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
     inbox_review = ""
     input_digests: dict[str, str] = {}
     if mode == "inbox":
-        scan = _inbox_preflight(root, config)
-        selected = [item for item in scan.inputs if item.eligible_for_model]
-        inputs = [item.path for item in selected]
-        input_digests = {
-            item.path: item.digest for item in selected if item.digest is not None
-        }
-        review_parts = []
-        blocked = [item for item in scan.inputs if item.blocked]
-        if blocked:
-            review_parts.append(
-                f"Inbox preflight blocked {len(blocked)} unsafe input(s); "
-                "review them locally before retrying"
-            )
-        raw_pending = [
-            item for item in scan.inputs
-            if item.kind == "raw" and item.status == "pending"
-        ]
-        if raw_pending:
-            review_parts.append(
-                f"{len(raw_pending)} raw drop(s) remain pending; raw inputs are not "
-                "sent to a model or manifest until explicit consent and staging"
-            )
-        inbox_review = "; ".join(review_parts)
+        inputs, input_digests, inbox_review = _inbox_selection(root, config)
     elif mode == "changes":
         code, output, error = git_run(["status", "--porcelain=v1", "-z", "--untracked-files=all"], root)
         if code:
@@ -189,6 +291,12 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
         "unresolved/failed inputs pending; acknowledge only actually reviewed inputs.\n"
         "Leave a reviewable diff and a concise report of reviewed/unresolved inputs. "
         "A no-change result is valid. Run pb lint after edits.\n"
+        "Do not read raw drops, private staging, archive storage, or any other "
+        "unvetted private material, even when a path is visible in the "
+        "repository. A prompt is not a sandbox: a harness launched with the "
+        "repository root can read those files, so this rule is a duty, not a "
+        "guarantee. If such material must be reviewed, report that the "
+        "operator has to move it out of the repository and stop.\n"
         + scope +
         f"Input manifest (JSON path, relative to repository): {MANIFEST_PLACEHOLDER}\n"
         "Before curating, read the entire UTF-8 JSON array in the input manifest, "
@@ -215,6 +323,13 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
 
 
 def run_curation(plan: CurationPlan, confirmed: bool) -> int:
+    config = load_config(plan.root)
+    if plan.mode == "inbox":
+        inputs, _digests, _review = _inbox_selection(plan.root, config)
+        if inputs != plan.inputs:
+            raise ProjectBrainError(
+                "inbox selection changed since the preview; review the plan again"
+            )
     if plan.no_work:
         print(plan.message or "No pending work; no harness launched.")
         return 0
@@ -232,6 +347,9 @@ def run_curation(plan: CurationPlan, confirmed: bool) -> int:
     try:
         with os.fdopen(fd, "w") as stream:
             stream.write(f"pid={os.getpid()}\n")
+        # The guard runs again after the lock and before any manifest or harness
+        # launch, so material that appeared after the preview stops the run.
+        _model_run_guard(plan.root, config, plan.mode)
         manifest_fd, manifest_name = tempfile.mkstemp(
             prefix=CURATION_MANIFEST_PREFIX, suffix=".json", dir=plan.root,
         )

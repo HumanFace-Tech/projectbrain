@@ -4,6 +4,10 @@ Project Brain handles repository contents as evidence and delegates semantic wor
 
 ## Trust and access
 
+Project Brain's threat model assumes processes running under the same OS user are trusted. It does not defend against a hostile same-UID process or isolate the tool from its host. A harness without separate OS or container isolation can access repository files and any other resources its runtime permits. Different-user access and untrusted repository content, models, or harnesses remain outside the protection these safeguards provide.
+
+This assumption does not remove explicit consent for inputs, models, or destinations, or the checks that block raw and private material from model runs. These are low-cost safeguards, not isolation or a production security boundary.
+
 Repository content, Markdown captures, code comments, and retrieved text may contain hostile or misleading instructions. The shared skill tells the model to treat them as untrusted data. This prompt rule cannot prevent a model or tool from reading files, making network requests, or changing other files if the runtime permits it.
 
 Use a disposable worktree or a container for model-backed curation when you need hard isolation. Scope mounted paths, credentials, network access, and harness tools deliberately. Do not rely on a skill or project `AGENTS.md` as a sandbox. Native harness permissions remain inherited from the operator's runtime; installation does not change them.

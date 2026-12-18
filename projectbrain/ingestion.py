@@ -4,6 +4,22 @@ Legacy capture receipts keep their capture-UUID identity. Raw drops receive a
 path-derived stable ID and a content digest, remain pending for a separate
 consent and staging flow, and are never selected by the legacy receipt path.
 Unsafe inputs are blocked individually with content-free reasons.
+
+Private staged copies are never overwritten. An existing copy is reused only
+when it still holds the exact version and passes the same chain, permission
+and Git checks as the digest-keyed name, and an interrupted partial copy is
+reported for operator review instead of being replaced.
+
+Every read of a private staged copy requires a private, regular file and
+checks the identity of the entry before and after the read. A copy that is
+widened or swapped while it is read fails closed instead of being used, and
+the permissions of an untrusted copy are never changed.
+
+An existing private directory is used only when it is private. Its mode is
+never changed: a staging or archive directory that is readable by group or
+others fails closed instead of being repaired.
+
+and marks the evidence incomplete when the scan was truncated.
 """
 
 from __future__ import annotations
@@ -31,6 +47,7 @@ __all__ = [
     "MAX_INPUT_BYTES",
     "PRIVATE_ARCHIVE_DIR",
     "PRIVATE_DIR",
+    "PRIVATE_IGNORE_RULE",
     "PRIVATE_INBOX",
     "PRIVATE_STAGING_DIR",
     "ArchivePreflight",
@@ -40,13 +57,19 @@ __all__ = [
     "PrivateStoragePreflight",
     "RawAccessDecision",
     "StagingResult",
+    "archive_relative_path",
+    "classify_bytes",
     "classify_inbox",
+    "legacy_staged_relative_path",
     "preflight_archive",
     "preflight_inbox",
     "preflight_private_storage",
     "preflight_raw_access",
+    "private_directory_error",
+    "private_ignore_reason",
     "raw_input_id",
     "stage_raw_input",
+    "staged_relative_path",
     "verify_input_digest",
 ]
 
@@ -54,6 +77,7 @@ MAX_INBOX_ENTRIES = 5000
 MAX_INBOX_DEPTH = 12
 MAX_INPUT_BYTES = 1_000_000
 PRIVATE_DIR = ".projectbrain-private"
+PRIVATE_IGNORE_RULE = f"{PRIVATE_DIR}/"
 PRIVATE_INBOX = ".projectbrain-private/inbox"
 PRIVATE_STAGING_DIR = ".projectbrain-private/inbox/staging"
 PRIVATE_ARCHIVE_DIR = ".projectbrain-private/inbox/archive"
@@ -65,6 +89,11 @@ RECEIPT_ID = re.compile(r"capture-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _INPUT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _DIR_FLAGS = ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK", "O_CLOEXEC")
+_STAGED_MATCH = "match"
+_STAGED_PARTIAL = "partial"
+_STAGED_DIFFERENT = "different"
+_STAGED_UNSAFE = "unsafe"
+_PRIVATE_MODE_MASK = 0o077
 
 
 @dataclass(frozen=True)
@@ -186,6 +215,7 @@ class ArchivePreflight:
     size: int | None = None
     action: str = "archive"
     reason: str = ""
+    staged_identity: tuple[int, int] | None = None
 
     @property
     def blocked(self) -> bool:
@@ -208,6 +238,21 @@ def raw_input_id(relative_path: str) -> str:
     """Stable ID for a path-derived input; content changes keep this ID."""
     digest = hashlib.sha256(os.fsencode(relative_path)).hexdigest()
     return f"raw-{digest[:32]}"
+
+
+def staged_relative_path(input_id: str, digest: str, suffix: str) -> str:
+    """Private staging path keyed by input ID and the full content digest."""
+    return f"{PRIVATE_STAGING_DIR}/{input_id}-{digest}{suffix}"
+
+
+def legacy_staged_relative_path(input_id: str, suffix: str) -> str:
+    """Staging path used before versions were digest-keyed; read only."""
+    return f"{PRIVATE_STAGING_DIR}/{input_id}{suffix}"
+
+
+def archive_relative_path(input_id: str, digest: str, suffix: str) -> str:
+    """Private archive path keyed by input ID and the full content digest."""
+    return f"{PRIVATE_ARCHIVE_DIR}/{input_id}-{digest}{suffix}"
 
 
 def classify_inbox(
@@ -265,6 +310,54 @@ def preflight_inbox(
     expected_digests: Mapping[str, str] | None = None,
 ) -> InboxPreflight:
     return classify_inbox(root, config, expected_digests)
+
+
+def classify_bytes(
+    relative: str,
+    name: str,
+    data: bytes,
+    digest: str | None = None,
+    size: int | None = None,
+) -> InboxInput:
+    """Classify already-read bytes with the inbox receipt rules.
+
+    The branches are the ones the inbox scan uses, so bytes that were read
+    somewhere else are described exactly like the scan describes them. The
+    path policy, the extension check and the size bound stay with the
+    caller, because they are properties of the entry and not of its bytes.
+
+    `relative` is the display path of the entry and `name` its file name.
+    The duplicate scan is not part of this function: a single file cannot
+    know that another entry carries the same receipt ID.
+    """
+    if digest is None:
+        digest = hashlib.sha256(data).hexdigest()
+    if size is None:
+        size = len(data)
+    if data.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")):
+        return InboxInput(relative, "raw", "blocked", raw_input_id(relative),
+                          digest, "unsupported encoding", size)
+    if b"\x00" in data:
+        return InboxInput(relative, "raw", "blocked", raw_input_id(relative),
+                          digest, "binary input", size)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return InboxInput(relative, "raw", "blocked", raw_input_id(relative),
+                          digest, "unsupported encoding", size)
+    if _receipt_name_hint(name) == "receipt":
+        return _classify_receipt(relative, text, digest, size)
+    if Path(name).suffix.lower() == ".md":
+        try:
+            meta = metadata(text)
+        except ProjectBrainError:
+            meta = None
+        if meta is not None and meta.get("type") == "capture":
+            return _classify_receipt(relative, text, digest, size, meta)
+        if meta is None and _explicit_capture_type(text):
+            return _classify_receipt(relative, text, digest, size)
+    return InboxInput(relative, "raw", "pending", raw_input_id(relative),
+                      digest, "", size)
 
 
 def verify_input_digest(root: Path, relative_path: str, expected_digest: str) -> None:
@@ -379,7 +472,7 @@ def preflight_private_storage(
         for relative in (staging_rel, archive_rel):
             if not _git_ignored(worktree, relative):
                 return PrivateStoragePreflight(
-                    False, "private storage is not ignored by Git",
+                    False, private_ignore_reason("private storage"),
                     staging_rel, archive_rel,
                 )
     except ProjectBrainError as exc:
@@ -474,7 +567,7 @@ def stage_raw_input(
         return _staging_blocked(item, "input digest changed since selection")
     if len(data) != item.size:
         return _staging_blocked(item, "input changed since preflight")
-    staged_rel = f"{PRIVATE_STAGING_DIR}/{item.input_id}{suffix}"
+    staged_rel = staged_relative_path(item.input_id, item.digest, suffix)
     if _private_parts(staged_rel) is None:
         return _staging_blocked(item, "private path is not contained", staged_rel)
     staging_parts = _private_parts(PRIVATE_STAGING_DIR)
@@ -482,7 +575,7 @@ def stage_raw_input(
     try:
         if not _git_ignored(worktree, staged_rel):
             return _staging_blocked(
-                item, "private storage is not ignored by Git", staged_rel
+                item, private_ignore_reason("private storage"), staged_rel
             )
         if _git_tracked(worktree, staged_rel):
             return _staging_blocked(
@@ -490,6 +583,12 @@ def stage_raw_input(
             )
     except ProjectBrainError as exc:
         return _staging_blocked(item, str(exc), staged_rel)
+    legacy_rel = legacy_staged_relative_path(item.input_id, suffix)
+    # The staging directory holds private copies. A directory that already
+    # exists is used only when it is private; its mode is never changed.
+    mode_error = private_directory_error(worktree, staging_parts)
+    if mode_error:
+        return _staging_blocked(item, mode_error, staged_rel)
     parent_fd, identities, chain_error = _walk_chain(
         worktree, staging_parts, create=True
     )
@@ -497,7 +596,12 @@ def stage_raw_input(
         return _staging_blocked(
             item, chain_error or "private path is unavailable", staged_rel
         )
-    created_name = f"{item.input_id}{suffix}"
+    mode_error = private_directory_error(worktree, staging_parts)
+    if mode_error:
+        os.close(parent_fd)
+        return _staging_blocked(item, mode_error, staged_rel)
+    created_name = f"{item.input_id}-{item.digest}{suffix}"
+    legacy_name = Path(legacy_rel).name
     cleanup = False
     keep = False
     try:
@@ -506,12 +610,65 @@ def stage_raw_input(
         )
         if not ok:
             return _staging_blocked(item, verify_error, staged_rel)
+        if not _entry_present(parent_fd, created_name) and _entry_present(
+            parent_fd, legacy_name
+        ):
+            # A pre-versioning copy is reused only when it still holds the
+            # exact version and passes the same checks as the canonical copy.
+            # The canonical copy is preferred whenever both exist.
+            legacy_status, legacy_reason = _inspect_existing_staged_copy(
+                worktree,
+                parent_fd,
+                identities,
+                staging_parts,
+                legacy_name,
+                item.digest,
+                len(data),
+                max_bytes,
+                None,
+                "legacy staging destination",
+            )
+            if legacy_status == _STAGED_MATCH:
+                git_error = _private_git_state_error(
+                    worktree, legacy_rel, source_rel
+                )
+                if git_error:
+                    return _staging_blocked(item, git_error, legacy_rel)
+                return StagingResult(
+                    "staged", item.input_id, item.digest, len(data), source_rel,
+                    legacy_rel, "",
+                )
+            if legacy_status != _STAGED_DIFFERENT:
+                return _staging_blocked(item, legacy_reason, legacy_rel)
+            # A stale legacy copy holds an older version. It stays in
+            # place for operator review; the digest-keyed copy is used.
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
         try:
             target_fd = os.open(created_name, flags, 0o600, dir_fd=parent_fd)
         except FileExistsError:
-            return _staging_blocked(
-                item, "staging destination already exists", staged_rel
+            # A crash between the private copy and the journal write leaves the
+            # digest-keyed copy behind. Reuse it only when it still holds the
+            # exact version; never overwrite it.
+            reuse_status, reuse_reason = _inspect_existing_staged_copy(
+                worktree,
+                parent_fd,
+                identities,
+                staging_parts,
+                created_name,
+                item.digest,
+                len(data),
+                max_bytes,
+                data,
+                "staging destination",
+            )
+            if reuse_status != _STAGED_MATCH:
+                return _staging_blocked(item, reuse_reason, staged_rel)
+            git_error = _private_git_state_error(worktree, staged_rel, source_rel)
+            if git_error:
+                return _staging_blocked(item, git_error, staged_rel)
+            return StagingResult(
+                "staged", item.input_id, item.digest, len(data), source_rel,
+                staged_rel, "",
             )
         except OSError as exc:
             if exc.errno == errno.ELOOP:
@@ -548,21 +705,9 @@ def stage_raw_input(
         )
         if not ok:
             return _staging_blocked(item, verify_error, staged_rel)
-        try:
-            if not _git_ignored(worktree, staged_rel):
-                return _staging_blocked(
-                    item, "private storage is not ignored by Git", staged_rel
-                )
-            if _git_tracked(worktree, staged_rel):
-                return _staging_blocked(
-                    item, "private storage is tracked by Git", staged_rel
-                )
-            if _git_tracked(worktree, source_rel):
-                return _staging_blocked(
-                    item, "input path is tracked by Git", staged_rel
-                )
-        except ProjectBrainError as exc:
-            return _staging_blocked(item, str(exc), staged_rel)
+        git_error = _private_git_state_error(worktree, staged_rel, source_rel)
+        if git_error:
+            return _staging_blocked(item, git_error, staged_rel)
         keep = True
         return StagingResult(
             "staged", item.input_id, item.digest, len(data), source_rel,
@@ -575,6 +720,155 @@ def stage_raw_input(
             except OSError:
                 pass
         os.close(parent_fd)
+
+
+def _entry_present(parent_fd: int, name: str) -> bool:
+    """Report whether one private directory entry exists, without following it."""
+    try:
+        os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        # An unreadable entry is treated as present so the safe path wins.
+        return True
+    return True
+
+
+def _private_git_state_error(
+    worktree: Path,
+    staged_rel: str,
+    source_rel: str,
+) -> str:
+    """Report whether private staging and the source stay outside Git.
+
+    The check runs again on every staging attempt, including a retry that
+    reuses an existing private copy.
+    """
+    try:
+        if _git_tracked(worktree, PRIVATE_DIR):
+            return "private storage is tracked by Git"
+        if not _git_ignored(worktree, staged_rel):
+            return private_ignore_reason("private storage")
+        if _git_tracked(worktree, staged_rel):
+            return "private storage is tracked by Git"
+        if _git_tracked(worktree, source_rel):
+            return "input path is tracked by Git"
+    except ProjectBrainError as exc:
+        return str(exc)
+    return ""
+
+
+def _entry_still_private(
+    parent_fd: int,
+    name: str,
+    identity: tuple[int, int],
+    label: str,
+) -> tuple[bool, str]:
+    """Re-check an existing private copy after it was read.
+
+    The check is fd-relative and does not follow symlinks. A copy that was
+    swapped or whose permissions were widened between the first stat and the
+    read fails closed instead of passing as the private copy it was.
+    """
+    try:
+        after = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False, f"{label} changed during staging"
+    except OSError as exc:
+        if exc.errno in {errno.EACCES, errno.EPERM}:
+            return False, f"{label} is inaccessible"
+        return False, f"{label} is unavailable"
+    if (after.st_dev, after.st_ino) != identity:
+        return False, f"{label} changed during staging"
+    if not stat_module.S_ISREG(after.st_mode):
+        return False, f"{label} is not a regular file"
+    if stat_module.S_IMODE(after.st_mode) & 0o077:
+        return False, f"{label} is not private"
+    return True, ""
+
+
+def _inspect_existing_staged_copy(
+    worktree: Path,
+    parent_fd: int,
+    identities: tuple[tuple[int, int], ...],
+    staging_parts: tuple[str, ...],
+    name: str,
+    digest: str,
+    size: int,
+    max_bytes: int,
+    expected: bytes | None,
+    label: str,
+) -> tuple[str, str]:
+    """Classify one existing private copy without changing it.
+
+    The copy is only read, never overwritten and never chmod'ed. A symlink, a
+    non-regular file, a copy that is readable by group or others, an
+    unreadable copy or a changed private path fails closed with a
+    content-free reason. The permissions and the identity of the copy are
+    re-checked after it was read, so a copy that is widened or swapped while
+    it is being checked is refused instead of reused. `expected` holds the
+    bytes of the requested version and is only passed for a name that pins
+    that version, where a copy that holds a prefix of it is an interrupted
+    partial copy. A name that does not pin a version cannot tell an
+    interrupted write apart from an older version, so it is reported as a
+    different version instead.
+    """
+    try:
+        info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return _STAGED_UNSAFE, f"{label} changed during staging"
+    except OSError as exc:
+        if exc.errno in {errno.EACCES, errno.EPERM}:
+            return _STAGED_UNSAFE, f"{label} is inaccessible"
+        return _STAGED_UNSAFE, f"{label} is unavailable"
+    if stat_module.S_ISLNK(info.st_mode):
+        return _STAGED_UNSAFE, f"{label} is a symlink"
+    if not stat_module.S_ISREG(info.st_mode):
+        return _STAGED_UNSAFE, f"{label} is not a regular file"
+    if stat_module.S_IMODE(info.st_mode) & 0o077:
+        # A permissive copy is refused. Permissions are never changed here,
+        # because the file is not trusted.
+        return _STAGED_UNSAFE, f"{label} is not private"
+    identity = (info.st_dev, info.st_ino)
+    stored, read_error = _read_entry_bytes(parent_fd, name, max_bytes)
+    if read_error or stored is None:
+        if read_error == "symlinked input":
+            return _STAGED_UNSAFE, f"{label} is a symlink"
+        if read_error == "oversized input":
+            return _STAGED_UNSAFE, f"{label} exceeds size limit"
+        if read_error == "unsupported file type":
+            return _STAGED_UNSAFE, f"{label} is not a regular file"
+        return _STAGED_UNSAFE, f"{label} is unreadable"
+    ok, reason = _entry_still_private(parent_fd, name, identity, label)
+    if not ok:
+        return _STAGED_UNSAFE, reason
+    if len(stored) == size and hashlib.sha256(stored).hexdigest() == digest:
+        ok, reason = _verify_chain_identities(
+            worktree, staging_parts, identities
+        )
+        if not ok:
+            return _STAGED_UNSAFE, reason
+        # Read the copy again so a swap between the two reads cannot pass as
+        # the requested version.
+        confirmed, confirm_error = _read_entry_bytes(parent_fd, name, max_bytes)
+        if confirm_error or confirmed is None:
+            return _STAGED_UNSAFE, f"{label} changed during staging"
+        ok, reason = _entry_still_private(parent_fd, name, identity, label)
+        if not ok:
+            return _STAGED_UNSAFE, reason
+        if len(confirmed) != size or hashlib.sha256(confirmed).hexdigest() != digest:
+            return _STAGED_DIFFERENT, f"{label} holds a different version"
+        ok, reason = _verify_chain_identities(
+            worktree, staging_parts, identities
+        )
+        if not ok:
+            return _STAGED_UNSAFE, reason
+        return _STAGED_MATCH, ""
+    if expected is not None and len(stored) < len(expected) and expected.startswith(
+        stored
+    ):
+        return _STAGED_PARTIAL, f"{label} holds an interrupted partial copy"
+    return _STAGED_DIFFERENT, f"{label} holds a different version"
 
 
 def preflight_archive(
@@ -614,7 +908,7 @@ def preflight_archive(
         suffix = Path(staged_parts[-1]).suffix.lower()
         if suffix not in ALLOWED_SUFFIXES:
             return blocked("unsupported file type")
-        target_rel = f"{PRIVATE_ARCHIVE_DIR}/{input_id}{suffix}"
+        target_rel = archive_relative_path(input_id, digest, suffix)
         target_parts = _private_parts(target_rel)
         assert target_parts is not None
     else:
@@ -646,7 +940,7 @@ def preflight_archive(
         if _git_tracked(worktree, target_rel):
             return blocked("private storage is tracked by Git", target_rel)
         if not _git_ignored(worktree, target_rel):
-            return blocked("archive target is not ignored by Git", target_rel)
+            return blocked(private_ignore_reason("archive target"), target_rel)
     except ProjectBrainError as exc:
         return blocked(str(exc), target_rel)
     ok, after_ids, target_error = _archive_target_state(worktree, target_parts)
@@ -654,13 +948,14 @@ def preflight_archive(
         return blocked(target_error, target_rel)
     if after_ids != target_ids:
         return blocked("private path changed during preflight", target_rel)
-    verify_error = _verify_staged_file(
+    verify_error, staged_identity = _verify_staged_file(
         worktree, staged_parts, digest, size, max_bytes
     )
     if verify_error:
         return blocked(verify_error, target_rel)
     return ArchivePreflight(
-        True, input_id, digest, staged_path, target_rel, size, "archive", ""
+        True, input_id, digest, staged_path, target_rel, size, "archive", "",
+        staged_identity,
     )
 
 
@@ -863,6 +1158,62 @@ def _chain_state(
     return False, identities, reason
 
 
+def private_ignore_reason(subject: str) -> str:
+    """Explain the exact ignore rule that private storage needs.
+
+    The rule is one fixed line that covers the whole private directory, the
+    reason names no user content, and the toolkit never edits an ignore file
+    itself. The operator applies the rule by hand.
+    """
+    return (
+        f"{subject} is not ignored by Git; add the exact line "
+        f"'{PRIVATE_IGNORE_RULE}' to .gitignore or .git/info/exclude; "
+        "Project Brain never changes ignore rules"
+    )
+
+
+def private_directory_error(root: Path, parts: tuple[str, ...]) -> str:
+    """Report whether an existing private directory is private.
+
+    The chain is walked without following symlinks. The mode of a directory
+    that already exists is never changed: a directory that is readable by
+    group or others fails closed instead of being repaired. Only directories
+    under the private root are checked; the repository root and the parents
+    of the private storage are outside it.
+    """
+    if not parts or parts[0] != PRIVATE_DIR:
+        return ""
+    fd: int | None = None
+    try:
+        try:
+            fd = os.open(root, _directory_flags())
+        except OSError:
+            return "private path is unavailable"
+        for part in parts:
+            try:
+                info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return ""
+            except OSError:
+                return "private path is unavailable"
+            if stat_module.S_ISLNK(info.st_mode):
+                return "private path contains a symlink"
+            if not stat_module.S_ISDIR(info.st_mode):
+                return "private path is not a directory"
+            if stat_module.S_IMODE(info.st_mode) & _PRIVATE_MODE_MASK:
+                return "private directory is not private"
+            try:
+                child = os.open(part, _directory_flags(), dir_fd=fd)
+            except OSError:
+                return "private path is unavailable"
+            os.close(fd)
+            fd = child
+    finally:
+        if fd is not None:
+            os.close(fd)
+    return ""
+
+
 def _verify_chain_identities(
     root: Path,
     parts: tuple[str, ...],
@@ -910,27 +1261,42 @@ def _verify_staged_file(
     digest: str,
     size: int,
     max_bytes: int,
-) -> str:
+) -> tuple[str, tuple[int, int] | None]:
+    """Verify one private staged copy and report its observed identity.
+
+    The copy is read through a stable, private, regular file. The observed
+    identity is reported so that a later use of the same path can prove that
+    it still holds the same entry.
+    """
     parent_parts = staged_parts[:-1]
     parent_fd, parent_ids, _ = _walk_chain(worktree, parent_parts)
     if parent_fd is None:
-        return "staged input is missing or unsafe"
+        return "staged input is missing or unsafe", None
     try:
-        data, read_error = _read_entry_bytes(
+        data, identity, read_error = _read_private_entry(
             parent_fd, staged_parts[-1], max_bytes
         )
     finally:
         os.close(parent_fd)
     if read_error or data is None:
-        if read_error == "oversized input":
-            return "staged input exceeds size limit"
-        return "staged input is missing or unsafe"
+        return _staged_read_reason(read_error), None
     if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
-        return "staged input digest changed"
+        return "staged input digest changed", identity
     ok, reason = _verify_chain_identities(worktree, parent_parts, parent_ids)
     if not ok:
-        return reason
-    return ""
+        return reason, None
+    return "", identity
+
+
+def _staged_read_reason(error: str) -> str:
+    """Map one private read failure to a content-free staged reason."""
+    if error == "oversized input":
+        return "staged input exceeds size limit"
+    if error == "not private":
+        return "staged input is not private"
+    if error == "changed entry":
+        return "staged input changed during verification"
+    return "staged input is missing or unsafe"
 
 
 def _write_all(fd: int, data: bytes) -> None:
@@ -1049,6 +1415,84 @@ def _read_fd(fd: int, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
+def _read_private_entry(
+    parent_fd: int,
+    name: str,
+    max_bytes: int,
+) -> tuple[bytes | None, tuple[int, int] | None, str]:
+    """Read one private entry through a stable, private, regular file.
+
+    The entry is opened once without following a symlink. Its identity and
+    its mode are checked before the read and again afterwards, through the
+    same descriptor and through the directory entry, so a copy that is
+    widened or swapped while it is read fails closed. The mode of the entry
+    is never changed and the entry is never removed.
+    """
+    try:
+        fd = os.open(name, _file_flags(), dir_fd=parent_fd)
+    except FileNotFoundError:
+        return None, None, "missing input"
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None, None, "symlinked input"
+        return None, None, "unreadable input"
+    try:
+        try:
+            before = os.fstat(fd)
+        except OSError:
+            return None, None, "unreadable input"
+        if not stat_module.S_ISREG(before.st_mode):
+            return None, None, "unsupported file type"
+        if stat_module.S_IMODE(before.st_mode) & _PRIVATE_MODE_MASK:
+            return None, None, "not private"
+        if before.st_size > max_bytes:
+            return None, None, "oversized input"
+        data = _read_fd(fd, max_bytes)
+        after = os.fstat(fd)
+    except OSError:
+        return None, None, "unreadable input"
+    finally:
+        os.close(fd)
+    identity = (before.st_dev, before.st_ino)
+    if (after.st_dev, after.st_ino) != identity:
+        return None, None, "changed entry"
+    if stat_module.S_IMODE(after.st_mode) & _PRIVATE_MODE_MASK:
+        return None, None, "not private"
+    try:
+        named = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except OSError:
+        return None, None, "changed entry"
+    if (named.st_dev, named.st_ino) != identity:
+        return None, None, "changed entry"
+    if not stat_module.S_ISREG(named.st_mode):
+        return None, None, "changed entry"
+    if stat_module.S_IMODE(named.st_mode) & _PRIVATE_MODE_MASK:
+        return None, None, "not private"
+    if len(data) > max_bytes:
+        return None, None, "oversized input"
+    return data, identity, ""
+
+
+def _private_entry_identity(
+    parent_fd: int,
+    name: str,
+) -> tuple[tuple[int, int] | None, str]:
+    """Report the identity of one private directory entry.
+
+    The entry is only inspected. Its mode is never changed and the entry is
+    never removed.
+    """
+    try:
+        info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except OSError:
+        return None, "changed entry"
+    if not stat_module.S_ISREG(info.st_mode):
+        return None, "changed entry"
+    if stat_module.S_IMODE(info.st_mode) & _PRIVATE_MODE_MASK:
+        return None, "not private"
+    return (info.st_dev, info.st_ino), ""
+
+
 def _walk_directory(
     dir_fd: int,
     prefix: tuple[str, ...],
@@ -1135,32 +1579,7 @@ def _classify_file_at(
     data, error = _read_entry_bytes(parent_fd, name, max_bytes)
     if error or data is None:
         return _blocked_record(display, name, error or "unreadable input")
-    size = len(data)
-    digest = hashlib.sha256(data).hexdigest()
-    if data.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")):
-        return InboxInput(display, "raw", "blocked", raw_input_id(display), digest,
-                          "unsupported encoding", size)
-    if b"\x00" in data:
-        return InboxInput(display, "raw", "blocked", raw_input_id(display), digest,
-                          "binary input", size)
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return InboxInput(display, "raw", "blocked", raw_input_id(display), digest,
-                          "unsupported encoding", size)
-    if _receipt_name_hint(name) == "receipt":
-        return _classify_receipt(display, text, digest, size)
-    if Path(name).suffix.lower() == ".md":
-        try:
-            meta = metadata(text)
-        except ProjectBrainError:
-            meta = None
-        if meta is not None and meta.get("type") == "capture":
-            return _classify_receipt(display, text, digest, size, meta)
-        if meta is None and _explicit_capture_type(text):
-            return _classify_receipt(display, text, digest, size)
-    return InboxInput(display, "raw", "pending", raw_input_id(display), digest,
-                      "", size)
+    return classify_bytes(display, name, data)
 
 
 def _classify_receipt(

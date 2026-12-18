@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
 from projectbrain import installer
+from projectbrain.validation import STATUSES, TYPES, validate
 
 ASSETS = Path(installer.ASSETS)
 CURATOR = ASSETS / "opencode" / "agents" / "project-brain-curator.md"
@@ -180,6 +182,52 @@ class LintFallbackContractTests(unittest.TestCase):
         text = normalized(read(LINTING)).lower()
         self.assertIn("record exit status and findings", text)
         self.assertIn("do not substitute a promise to lint", text)
+
+
+class SourceCatalogSchemaTests(unittest.TestCase):
+    """The bundled catalog template must produce a lint-clean record."""
+
+    def record_block(self) -> tuple[dict[str, str], str]:
+        text = read(SOURCE_CATALOG)
+        blocks = re.findall(r"```yaml\n(.*?)```", text, re.DOTALL)
+        self.assertEqual(len(blocks), 1, "the template declares one record block")
+        fields: dict[str, str] = {}
+        for line in blocks[0].splitlines():
+            if not line.strip():
+                continue
+            key, separator, value = line.partition(":")
+            self.assertTrue(separator, f"record line is not a field: {line!r}")
+            fields[key.strip()] = value.strip()
+        body = text.split("```", 2)[2]
+        return fields, body
+
+    def test_template_declares_the_lint_required_fields(self) -> None:
+        fields, _body = self.record_block()
+        for key in ("id", "title", "type", "status"):
+            self.assertIn(key, fields)
+        self.assertIn(fields["type"], TYPES)
+        self.assertIn(fields["status"], STATUSES)
+
+    def test_a_record_built_from_the_template_passes_structural_lint(self) -> None:
+        fields, body = self.record_block()
+        values = {
+            "id": "source-catalog-record-01",
+            "title": "Reviewed source record",
+            "type": fields["type"],
+            "status": fields["status"],
+            "kind": "meeting",
+            "date": "unknown",
+            "participants": fields["participants"],
+            "summary": "Sanitized summary of the reviewed evidence.",
+        }
+        front = "".join(f"{key}: {values[key]}\n" for key in fields)
+        record = f"---\n{front}---\n{body}"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            catalog = root / "knowledge" / "sources"
+            catalog.mkdir(parents=True)
+            (catalog / "record.md").write_text(record, encoding="utf-8")
+            self.assertEqual(validate(root), [])
 
 
 class SourceCatalogContractTests(unittest.TestCase):

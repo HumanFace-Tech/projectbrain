@@ -9,7 +9,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from types import ModuleType
 
-from . import __version__
+from . import __version__, inbox_journal
 from .curation import MODES, curation_plan, run_curation
 from .discovery import candidate_summary, discover_candidates
 from .errors import ProjectBrainError
@@ -23,6 +23,13 @@ from .global_config import (
     resolve_selection,
     save_user_defaults,
     user_config_text,
+)
+from .inbox_journal import ReviewEvidence
+from .ingestion import (
+    LOCAL_DESTINATION,
+    InputApproval,
+    classify_inbox,
+    stage_raw_input,
 )
 from .installer import (
     HARNESSES,
@@ -76,6 +83,63 @@ def parser() -> argparse.ArgumentParser:
             item.add_argument("mode", choices=MODES, nargs="?", default="inbox")
             item.add_argument("--run", action="store_true", help="execute after confirmation (default is preview)")
             item.add_argument("--yes", action="store_true")
+    journal = commands.add_parser(
+        "journal",
+        help="explicit inbox journal transitions; nothing is acknowledged automatically",
+    )
+    journal_actions = journal.add_subparsers(dest="action")
+    journal_actions.add_parser("list", help="show journaled input versions as metadata")
+    stage = journal_actions.add_parser(
+        "stage",
+        help="copy one approved raw input into private staging and journal it",
+    )
+    stage.add_argument("path", help="inbox input path relative to the repository root")
+    stage.add_argument(
+        "--approve-local", action="store_true", required=True,
+        help="explicit approval to copy this raw input into private local staging",
+    )
+    record = journal_actions.add_parser(
+        "record",
+        help="journal one inbox item that needs no staging",
+    )
+    record.add_argument("path", help="inbox input path relative to the repository root")
+    for name, help_text in (
+        ("begin", "mark one journaled input version as processing"),
+        ("unresolved", "mark one processing input version as unresolved"),
+        ("acknowledge", "acknowledge one reviewed input version"),
+        ("archive", "archive one acknowledged input version"),
+    ):
+        transition = journal_actions.add_parser(name, help=help_text)
+        transition.add_argument("input_id")
+        transition.add_argument("digest")
+        if name == "acknowledge":
+            transition.add_argument(
+                "--reviewed-cataloged", action="store_true", required=True,
+                help="confirm the input is cataloged",
+            )
+            transition.add_argument(
+                "--reviewed-citations", action="store_true", required=True,
+                help="confirm the citations were reviewed",
+            )
+            transition.add_argument(
+                "--reviewed-semantic", action="store_true", required=True,
+                help="confirm the result was reviewed for meaning",
+            )
+            transition.add_argument(
+                "--reviewed-lint", action="store_true", required=True,
+                help="confirm the structural lint result was reviewed",
+            )
+            transition.add_argument(
+                "--reviewed-diff", action="store_true", required=True,
+                help="confirm the knowledge diff was reviewed",
+            )
+    journal_actions.add_parser(
+        "recover",
+        help="finish archive transitions for acknowledged input versions",
+    )
+    for action_parser in journal_actions.choices.values():
+        action_parser.add_argument("--root", type=Path, default=argparse.SUPPRESS,
+                                   help="start path inside the Git repository")
     commands.add_parser("discover")
     commands.add_parser("status")
     commands.add_parser("lint")
@@ -146,6 +210,140 @@ def selection_line(selection: Selection) -> str:
             f"provider={selection.provider or 'none'} ({selection.provider_source})")
 
 
+def journal_print(payload: object) -> None:
+    print(json.dumps(payload, indent=2, ensure_ascii=True))
+
+
+def journal_cleanup_warning(result: inbox_journal.JournalResult) -> str:
+    """Report an incomplete staged cleanup without exposing any content.
+
+    The archive itself succeeded, so the transition stays successful and the
+    warning only names the fixed reason and the command that retries the
+    removal.
+    """
+    if not result.cleanup_error:
+        return ""
+    return (
+        f"archive cleanup incomplete ({result.cleanup_error}); "
+        f"retry with pb journal archive {result.input_id} {result.digest}"
+    )
+
+
+def journal_relative(root: Path, value: str) -> str:
+    candidate = Path(value)
+    if candidate.is_absolute():
+        try:
+            candidate = candidate.relative_to(root)
+        except ValueError:
+            raise ProjectBrainError("input path is outside the repository root") from None
+    return candidate.as_posix()
+
+
+def journal_intake(args: argparse.Namespace, root: Path, action: str) -> int:
+    """Stage one approved raw input, or journal one item that needs no staging."""
+    config = load_config(root)
+    scan = classify_inbox(root, config)
+    if not scan.complete:
+        raise ProjectBrainError(
+            f"inbox scan incomplete; refusing journal intake ({scan.reason or 'limit reached'})"
+        )
+    relative = journal_relative(root, args.path)
+    item = next((record for record in scan.inputs if record.path == relative), None)
+    if item is None:
+        raise ProjectBrainError("input is not in the configured inbox")
+    if action == "stage":
+        if item.kind != "raw":
+            raise ProjectBrainError("only raw inputs can be staged")
+        if item.status != "pending":
+            raise ProjectBrainError(f"input is blocked: {item.reason}")
+        if not item.input_id or not item.digest:
+            raise ProjectBrainError("input identity is unavailable")
+        approval = InputApproval(item.input_id, item.digest, LOCAL_DESTINATION)
+        staged = stage_raw_input(
+            root, config, item,
+            approvals=[approval],
+            expected_digest=item.digest,
+        )
+        if not staged.ok:
+            raise ProjectBrainError(staged.reason)
+        result = inbox_journal.journal_input(root, item, staged=staged)
+    else:
+        if item.kind == "raw" and item.status == "pending":
+            raise ProjectBrainError(
+                "raw inputs need explicit local staging approval; use pb journal stage"
+            )
+        result = inbox_journal.journal_input(root, item)
+    if not result.ok:
+        raise ProjectBrainError(result.reason)
+    journal_print(result.manifest())
+    return 0
+
+
+def journal_transition(args: argparse.Namespace, root: Path, action: str) -> int:
+    """Apply one journal transition to an exact input version."""
+    if action == "begin":
+        result = inbox_journal.begin_processing(root, args.input_id, args.digest)
+    elif action == "unresolved":
+        result = inbox_journal.mark_unresolved(root, args.input_id, args.digest)
+    elif action == "acknowledge":
+        review = ReviewEvidence(
+            cataloged=args.reviewed_cataloged,
+            citations_reviewed=args.reviewed_citations,
+            semantic_reviewed=args.reviewed_semantic,
+            lint_passed=args.reviewed_lint,
+            diff_reviewed=args.reviewed_diff,
+        )
+        result = inbox_journal.acknowledge_input(
+            root, args.input_id, args.digest, review=review
+        )
+    elif action == "archive":
+        result = inbox_journal.archive_acknowledged(root, args.input_id, args.digest)
+    else:
+        raise ProjectBrainError(f"unknown journal action: {action}")
+    if not result.ok:
+        raise ProjectBrainError(result.reason)
+    warning = journal_cleanup_warning(result)
+    if warning:
+        print(f"pb: {warning}", file=sys.stderr)
+    journal_print(result.manifest())
+    return 0
+
+
+def journal_command(args: argparse.Namespace, root: Path) -> int:
+    action = getattr(args, "action", None)
+    if action is None:
+        raise ProjectBrainError(
+            "journal needs an action: list, stage, record, begin, unresolved, "
+            "acknowledge, archive or recover"
+        )
+    if action == "list":
+        # The read-only reader never creates private storage, the lock file
+        # or the journal, and it never changes Git state.
+        records = inbox_journal.journal_records_readonly(root)
+        journal_print({
+            "root": str(root),
+            "records": [record.manifest() for record in records],
+        })
+        return 0
+    if action == "recover":
+        results = inbox_journal.recover_archives(root)
+        for result in results:
+            if not result.ok:
+                print(f"pb: {result.reason}", file=sys.stderr)
+                continue
+            warning = journal_cleanup_warning(result)
+            if warning:
+                print(f"pb: {warning}", file=sys.stderr)
+        journal_print({
+            "root": str(root),
+            "recovered": [result.manifest() for result in results],
+        })
+        return 1 if any(not result.ok for result in results) else 0
+    if action in {"stage", "record"}:
+        return journal_intake(args, root, action)
+    return journal_transition(args, root, action)
+
+
 def execute(args: argparse.Namespace) -> int:
     if args.command == "install":
         return install_command(args)
@@ -187,6 +385,8 @@ def execute(args: argparse.Namespace) -> int:
     if args.command == "status":
         print(json.dumps(status(root), indent=2))
         return 0
+    if args.command == "journal":
+        return journal_command(args, root)
     config = load_config(root)
     selection = Selection()
     if args.command in {"init", "configure", "curate"}:

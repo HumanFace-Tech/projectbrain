@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from projectbrain.cli import main
 from projectbrain.curation import (
@@ -42,6 +42,22 @@ from projectbrain.repository import (
     status,
 )
 from projectbrain.validation import heading_anchors, metadata, validate
+
+HARNESS_COMMANDS = {"opencode", "hermes"}
+
+
+@contextlib.contextmanager
+def patched_harness_run(**mock_kwargs: object):
+    real_run = subprocess.run
+    harness = Mock(**mock_kwargs)
+
+    def dispatch(argv: list[str], *args: object, **kwargs: object):
+        if argv and argv[0] in HARNESS_COMMANDS:
+            return harness(argv, *args, **kwargs)
+        return real_run(argv, *args, **kwargs)
+
+    with patch("projectbrain.curation.subprocess.run", new=dispatch):
+        yield harness
 
 
 class ProjectCase(unittest.TestCase):
@@ -806,14 +822,12 @@ class CurationTests(ProjectCase):
         self.write("docs/code.py", "pass\n")
         self.write("docs/ignored.md", "ignored\n")
         self.write("docs/.env", "SECRET")
-        self.write(".projectbrain-private/inbox/raw.md", "RAW-SENTINEL")
         (self.root / "docs/alias.md").symlink_to("guide.md")
         plan = curation_plan(self.root, "initial", Config())
         self.assertEqual(plan.inputs, ["README.md", "docs/café\x1b.md", "docs/guide.md"])
         self.assertNotIn("docs", plan.inputs)
         self.assertNotIn("docs/code.py", plan.inputs)
         self.assertNotIn("docs/.env", plan.inputs)
-        self.assertNotIn(".projectbrain-private/inbox/raw.md", plan.inputs)
         self.assertIn("documentation candidates only", plan.review)
         self.assertFalse(plan.no_work)
         observed: dict[str, object] = {}
@@ -829,7 +843,7 @@ class CurationTests(ProjectCase):
             self.assertFalse(manifest.is_symlink())
             return subprocess.CompletedProcess(argv, 0)
 
-        with patch("projectbrain.curation.subprocess.run", side_effect=fake_run):
+        with patched_harness_run(side_effect=fake_run):
             self.assertEqual(run_curation(plan, True), 0)
         self.assertEqual(observed["inputs"], plan.inputs)
         self.assertFalse((self.root / ".projectbrain.lock").exists())
@@ -864,11 +878,11 @@ class CurationTests(ProjectCase):
         self.assertIn("unassessed", plan.review)
         self.assertIn("manual review", plan.review)
         stream = io.StringIO()
-        with (patch("projectbrain.curation.subprocess") as curation_subprocess,
+        with (patched_harness_run() as run,
               contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream)):
             code = main(["--root", str(root), "curate", "initial", "--yes"])
         self.assertEqual(code, 0, stream.getvalue())
-        curation_subprocess.run.assert_not_called()
+        run.assert_not_called()
         output = stream.getvalue()
         self.assertIn("unassessed", output)
         self.assertIn("manual review", output)
@@ -882,7 +896,6 @@ class CurationTests(ProjectCase):
         self.write("src/main.py", "pass\n")
         self.write("docs/guide.md", "# Guide\n")
         self.write("knowledge/private.md", "KNOWLEDGE-SENTINEL")
-        self.write(".projectbrain-private/inbox/raw.md", "RAW-SENTINEL")
         self.write(".env", "SECRET")
         self.write("ignored/code.py", "ignored\n")
         self.write(f"{CURATION_MANIFEST_PREFIX}stale.json", "{}\n")
@@ -892,7 +905,7 @@ class CurationTests(ProjectCase):
         plan = curation_plan(self.root, "full", Config())
         self.assertIn("src/main.py", plan.inputs)
         self.assertIn("docs/guide.md", plan.inputs)
-        for forbidden in ("knowledge/private.md", ".projectbrain-private/inbox/raw.md",
+        for forbidden in ("knowledge/private.md",
                           ".env", "ignored/code.py", "src/escape.py",
                           f"{CURATION_MANIFEST_PREFIX}stale.json"):
             self.assertNotIn(forbidden, plan.inputs)
@@ -905,19 +918,20 @@ class CurationTests(ProjectCase):
 
     def test_preview_never_launches_even_with_yes(self) -> None:
         before = sorted(self.root.rglob("*"))
-        with patch("projectbrain.curation.subprocess.run", wraps=subprocess.run) as run:
+        with patched_harness_run(wraps=subprocess.run) as run:
             code, output = self.cli("curate", "initial", "--yes")
         self.assertEqual(code, 0)
         self.assertIn("Preview only", output)
         self.assertIn("inherited", output)
         self.assertFalse(any(call.args[0][0] == "opencode" for call in run.call_args_list))
+        run.assert_not_called()
         self.assertEqual(sorted(self.root.rglob("*")), before)
 
     def test_empty_inbox_and_changes_no_launch_or_lock(self) -> None:
         for mode in ("inbox", "changes"):
             plan = curation_plan(self.root, mode, Config())
             self.assertTrue(plan.no_work)
-            with patch("projectbrain.curation.subprocess.run") as run:
+            with patched_harness_run() as run:
                 self.assertEqual(run_curation(plan, confirmed=True), 0)
                 run.assert_not_called()
         self.assertFalse((self.root / ".projectbrain.lock").exists())
@@ -942,27 +956,27 @@ class CurationTests(ProjectCase):
         bad = self.root / paths[0]
         original = bad.read_text()
         bad.write_text("---\ntype: capture\nstatus: pending\n---\n")
-        blocked_plan = curation_plan(self.root, "inbox", Config())
-        self.assertFalse(blocked_plan.no_work)
-        self.assertNotIn(paths[0], blocked_plan.inputs)
-        self.assertEqual(set(blocked_plan.inputs), set(paths[1:]))
-        self.assertIn("blocked", blocked_plan.review)
-        self.assertNotIn(paths[0], blocked_plan.review)
-        self.assertNotIn("\x1b", blocked_plan.review)
+        with self.assertRaises(ProjectBrainError) as refusal:
+            curation_plan(self.root, "inbox", Config())
+        self.assertIn("inbox curation refused", str(refusal.exception))
+        self.assertNotIn(paths[0], str(refusal.exception))
+        self.assertNotIn("\x1b", str(refusal.exception))
         bad.write_text(original)
         (bad.parent / "escape.md").symlink_to(self.base / "missing")
         self.assertEqual(set(pending_inbox(self.root, Config())), set(paths))
 
     def test_malformed_inbox_preflight_refuses_to_launch(self) -> None:
         self.write("knowledge/inbox/bad.md", "---\ntype: capture\nstatus: pending\n---\n")
-        plan = curation_plan(self.root, "inbox", Config())
-        self.assertTrue(plan.no_work)
-        self.assertEqual(plan.inputs, [])
-        self.assertIn("blocked", plan.review)
-        with patch("projectbrain.curation.subprocess.run") as run:
-            self.assertEqual(run_curation(plan, confirmed=True), 0)
-            run.assert_not_called()
+        with self.assertRaises(ProjectBrainError) as refusal:
+            curation_plan(self.root, "inbox", Config())
+        self.assertIn("inbox curation refused", str(refusal.exception))
+        self.assertNotIn("bad.md", str(refusal.exception))
+        with patch("projectbrain.cli.run_curation") as launch:
+            code, _output = self.cli("curate", "inbox", "--run", "--yes")
+        self.assertEqual(code, 1)
+        launch.assert_not_called()
         self.assertFalse((self.root / ".projectbrain.lock").exists())
+        self.assertEqual(list(self.root.glob(f"{CURATION_MANIFEST_PREFIX}*")), [])
 
     def test_changes_preserves_leading_status_spaces_and_excludes_secrets(self) -> None:
         self.write("src/main.py", "original")
@@ -970,7 +984,6 @@ class CurationTests(ProjectCase):
         self.write("src/main.py", "dirty")
         self.write(".env", "secret")
         self.write("dependencies/private.md", "secret")
-        self.write(".projectbrain-private/inbox/raw.md", "RAW-SENTINEL")
         self.write(f"{CURATION_MANIFEST_PREFIX}stale.md", "private transport")
         plan = curation_plan(self.root, "changes", Config())
         self.assertEqual(plan.inputs, ["src/main.py"])
@@ -1026,7 +1039,7 @@ class CurationTests(ProjectCase):
                         self.assertEqual(env["PWD"], str(root))
                         self.assertEqual(env["PATH"], os.environ.get("PATH"))
                         return subprocess.CompletedProcess(argv, 0)
-                    with patch("projectbrain.curation.subprocess.run", side_effect=fake_run) as run:
+                    with patched_harness_run(side_effect=fake_run) as run:
                         self.assertEqual(run_curation(plan, True), 0)
                         run.assert_called_once()
                     self.assertEqual(list(root.glob(f"{CURATION_MANIFEST_PREFIX}*")), [])
@@ -1051,7 +1064,7 @@ class CurationTests(ProjectCase):
         plan = curation_plan(self.root, "inbox", Config(model="test/model"))
         original = note.read_bytes()
         for returncode in (0, 7):
-            with patch("projectbrain.curation.subprocess.run", return_value=subprocess.CompletedProcess(plan.argv, returncode)) as run:
+            with patched_harness_run(return_value=subprocess.CompletedProcess(plan.argv, returncode)) as run:
                 self.assertEqual(run_curation(plan, True), returncode)
                 run.assert_called_once()
                 argv = run.call_args.args[0]
@@ -1066,23 +1079,26 @@ class CurationTests(ProjectCase):
 
     def test_harness_missing_and_postlint_failure_release_lock(self) -> None:
         plan = curation_plan(self.root, "initial", Config())
-        with patch("projectbrain.curation.subprocess.run", side_effect=FileNotFoundError("fake missing harness")):
+        with patched_harness_run(side_effect=FileNotFoundError("fake missing harness")) as run:
             self.assertEqual(run_curation(plan, True), 1)
+            run.assert_called_once()
         self.assertFalse((self.root / ".projectbrain.lock").exists())
         self.assertEqual(list(self.root.glob(f"{CURATION_MANIFEST_PREFIX}*")), [])
         def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
             self.write("knowledge/broken.md", "partial edit, not metadata")
             return subprocess.CompletedProcess(plan.argv, 0)
-        with patch("projectbrain.curation.subprocess.run", side_effect=fake_run):
+        with patched_harness_run(side_effect=fake_run) as run:
             self.assertEqual(run_curation(plan, True), 1)
+            run.assert_called_once()
         self.assertTrue((self.root / "knowledge/broken.md").exists())
         self.assertFalse((self.root / ".projectbrain.lock").exists())
 
     def test_exception_and_interrupt_release_lock(self) -> None:
         plan = curation_plan(self.root, "initial", Config())
         for error in (RuntimeError("fake"), KeyboardInterrupt()):
-            with patch("projectbrain.curation.subprocess.run", side_effect=error), self.assertRaises(type(error)):
+            with patched_harness_run(side_effect=error) as run, self.assertRaises(type(error)):
                 run_curation(plan, True)
+            run.assert_called_once()
             self.assertFalse((self.root / ".projectbrain.lock").exists())
             self.assertEqual(list(self.root.glob(f"{CURATION_MANIFEST_PREFIX}*")), [])
 
@@ -1196,8 +1212,7 @@ class CurationTests(ProjectCase):
                         self.assertEqual(plan.argv[:4], ["hermes", "chat", "--oneshot", "-q"])
                         self.assertNotIn("--dir", plan.argv)
                     with patch.dict(os.environ, {"PATH": str(binary) + os.pathsep + os.environ.get("PATH", "")}):
-                        with patch("projectbrain.curation.subprocess.run",
-                                   wraps=subprocess.run) as run:
+                        with patched_harness_run(wraps=subprocess.run) as run:
                             self.assertEqual(run_curation(plan, True), 0)
                         kwargs = run.call_args.kwargs
                         self.assertEqual(kwargs["cwd"], self.root)
