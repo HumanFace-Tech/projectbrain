@@ -22,6 +22,7 @@ class Detection:
     executable: str | None
     profile: Path
     profile_exists: bool
+    profile_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -136,8 +137,22 @@ def profile_path(harness: str, home: Path | None = None) -> Path:
 
 
 def detect(home: Path | None = None) -> list[Detection]:
-    return [Detection(h, shutil.which(h), profile_path(h, home), profile_path(h, home).is_dir())
-            for h in INSTALL_HARNESSES]
+    detections: list[Detection] = []
+    for harness in INSTALL_HARNESSES:
+        executable = shutil.which(harness)
+        try:
+            profile = profile_path(harness, home)
+            profile_exists = profile.is_dir()
+            error = None
+        except (ProjectBrainError, OSError) as exc:
+            raw = os.environ.get("CLAUDE_CONFIG_DIR") if harness == "claude" else None
+            profile = Path(raw) if raw else Path(".")
+            profile_exists = False
+            error = str(exc)
+        detections.append(
+            Detection(harness, executable, profile, profile_exists, error)
+        )
+    return detections
 
 
 def resolve_profile(profile: Path) -> Path:
@@ -216,6 +231,36 @@ def preflight_install(plan: InstallPlan) -> None:
             raise ProjectBrainError(f"refusing to overwrite differing file: {destination}")
 
 
+def _ensure_private_parents(directory: Path) -> None:
+    missing: list[Path] = []
+    current = directory
+    while not current.exists():
+        missing.append(current)
+        if current.parent == current:
+            break
+        current = current.parent
+    for item in reversed(missing):
+        try:
+            os.mkdir(item, 0o700)
+        except FileExistsError:
+            continue
+        os.chmod(item, 0o700)
+
+
+def _create_private_file(path: Path, content: bytes) -> bool:
+    preflight_file(path)
+    _ensure_private_parents(path.parent)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(path, flags, 0o600)
+    except FileExistsError:
+        raise ProjectBrainError(f"file appeared during creation: {path}") from None
+    with os.fdopen(fd, "wb") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(content)
+    return True
+
+
 def apply_install(plan: InstallPlan) -> list[Path]:
     preflight_install(plan)
     contents = [(destination, source.read_bytes()) for source, destination in plan.files]
@@ -226,6 +271,9 @@ def apply_install(plan: InstallPlan) -> list[Path]:
         if destination.exists():
             if destination.read_bytes() != content:
                 raise ProjectBrainError(f"destination changed during install: {destination}")
+        elif plan.harness == "claude":
+            _create_private_file(destination, content)
+            created.append(destination)
         else:
             create_file(destination, content)
             created.append(destination)

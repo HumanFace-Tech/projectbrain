@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +16,7 @@ from projectbrain.errors import ProjectBrainError
 from projectbrain.installer import (
     ASSETS,
     apply_install,
+    detect,
     install_plan,
     profile_path,
     summarize_install,
@@ -302,6 +304,123 @@ class ClaudeInstallCase(unittest.TestCase):
                     parser().parse_args([command, "--harness", "claude"])
                 self.assertIn("invalid choice", stream.getvalue())
 
+
+    def test_relative_claude_override_isolated_in_detect_and_wizard(self) -> None:
+        relative = "relative-claude-config"
+        target = Path.cwd() / relative
+        self.assertFalse(target.exists())
+        with patch.dict(os.environ, {
+            "HOME": str(self.home),
+            "CLAUDE_CONFIG_DIR": relative,
+            "XDG_CONFIG_HOME": str(self.base / "xdg"),
+            "OPENCODE_CONFIG_DIR": "",
+            "HERMES_HOME": "",
+        }), patch(
+            "shutil.which",
+            side_effect=lambda name: "/fake/claude" if name == "claude" else None,
+        ):
+            found = {item.harness: item for item in detect()}
+            self.assertEqual(set(found), {"opencode", "hermes", "claude"})
+            claude = found["claude"]
+            self.assertIsNotNone(claude.profile_error)
+            self.assertIn("absolute path", claude.profile_error)
+            self.assertEqual(claude.profile, Path(relative))
+            self.assertFalse(claude.profile_exists)
+            self.assertFalse((self.home / ".claude").exists())
+
+            with (
+                patch("projectbrain.cli.interactive_terminal", return_value=True),
+                patch("questionary.checkbox") as checkbox,
+                patch("questionary.confirm") as confirm,
+            ):
+                checkbox.return_value.unsafe_ask.return_value = ["opencode", "hermes"]
+                confirm.return_value.unsafe_ask.return_value = True
+                code, output = self.cli("install")
+            self.assertEqual(code, 0, output)
+            titles = [choice.title for choice in checkbox.call_args.kwargs["choices"]]
+            self.assertTrue(
+                any(
+                    "Claude Code" in title and "profile cannot be inspected" in title
+                    for title in titles
+                ),
+                titles,
+            )
+            for harness in ("opencode", "hermes"):
+                plan = install_plan(harness)
+                for source, destination in plan.files:
+                    self.assertEqual(destination.read_bytes(), source.read_bytes())
+        self.assertFalse((self.home / ".claude").exists())
+        self.assertFalse(target.exists())
+
+    def test_restrictive_umask_new_profile_is_private(self) -> None:
+        plan = install_plan("claude", self.home)
+        previous = os.umask(0o777)
+        try:
+            created = apply_install(plan)
+            observed = os.umask(0o777)
+        finally:
+            os.umask(previous)
+        self.assertEqual(observed, 0o777)
+        profile = self.home / ".claude"
+        self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o700)
+        for item in profile.rglob("*"):
+            mode = stat.S_IMODE(item.lstat().st_mode)
+            if item.is_dir():
+                self.assertEqual(mode, 0o700, item)
+            else:
+                self.assertEqual(mode, 0o600, item)
+        self.assertEqual(len(created), len(claude_relative_files()))
+
+    def test_restrictive_umask_preserves_preexisting_entries(self) -> None:
+        home = self.base / "home-preexisting"
+        home.mkdir()
+        profile = home / ".claude"
+        profile.mkdir(mode=0o755)
+        os.chmod(profile, 0o755)
+        skills = profile / "skills"
+        skills.mkdir(mode=0o755)
+        os.chmod(skills, 0o755)
+        keep = skills / "keep.md"
+        keep.write_text("human notes\n", encoding="utf-8")
+        os.chmod(keep, 0o644)
+        plan = install_plan("claude", home)
+        previous = os.umask(0o777)
+        try:
+            apply_install(plan)
+            observed = os.umask(0o777)
+        finally:
+            os.umask(previous)
+        self.assertEqual(observed, 0o777)
+        self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(skills.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(keep.stat().st_mode), 0o644)
+        self.assertEqual(keep.read_text(encoding="utf-8"), "human notes\n")
+        self.assertEqual(
+            stat.S_IMODE((profile / "agents").stat().st_mode), 0o700
+        )
+        for _source, destination in install_plan("claude", home).files:
+            self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
+
+    def test_opencode_and_hermes_install_keep_existing_permission_behavior(self) -> None:
+        home = self.base / "legacy-home"
+        home.mkdir()
+        previous = os.umask(0o022)
+        try:
+            for harness in ("opencode", "hermes"):
+                apply_install(install_plan(harness, home))
+            observed = os.umask(0o022)
+        finally:
+            os.umask(previous)
+        self.assertEqual(observed, 0o022)
+        for harness in ("opencode", "hermes"):
+            profile = profile_path(harness, home)
+            self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o755)
+            for item in profile.rglob("*"):
+                mode = stat.S_IMODE(item.lstat().st_mode)
+                if item.is_dir():
+                    self.assertEqual(mode, 0o755, item)
+                else:
+                    self.assertEqual(mode, 0o644, item)
 
 if __name__ == "__main__":
     unittest.main()

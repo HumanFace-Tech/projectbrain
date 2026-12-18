@@ -31,6 +31,13 @@ from .ingestion import (
     classify_inbox,
     stage_raw_input,
 )
+from .install_migration import (
+    MigrationInterrupted,
+    apply_migration,
+    migration_confirmation,
+    migration_plan,
+    migration_preview,
+)
 from .installer import (
     HARNESSES,
     INSTALL_HARNESSES,
@@ -65,6 +72,11 @@ def parser() -> argparse.ArgumentParser:
     install.add_argument("--home", type=Path, help="isolated synthetic home; ignores profile environment overrides")
     install.add_argument("--dry-run", action="store_true")
     install.add_argument("--yes", action="store_true")
+    install.add_argument(
+        "--migrate",
+        action="store_true",
+        help="explicitly back up and replace differing Claude Code asset files",
+    )
     for command in ("init", "configure", "curate"):
         item = commands.add_parser(command)
         item.add_argument("--harness", choices=HARNESSES)
@@ -171,6 +183,11 @@ def confirm(question: str) -> bool:
 
 
 def install_command(args: argparse.Namespace) -> int:
+    if args.migrate:
+        if args.harness is None:
+            raise ProjectBrainError("--migrate requires an explicit --harness claude")
+        if args.harness != "claude":
+            raise ProjectBrainError("--migrate is only supported for --harness claude")
     if args.harness is None:
         if args.yes or args.dry_run:
             raise ProjectBrainError("choose an explicit --harness opencode|hermes|claude")
@@ -185,6 +202,37 @@ def install_command(args: argparse.Namespace) -> int:
     notice = profile_notice(plan)
     if notice:
         print(notice)
+    if args.migrate:
+        migration = migration_plan(plan)
+        for line in migration_preview(migration):
+            print(console_text(line))
+        if args.dry_run:
+            print("Dry run; no files created.")
+            return 0
+        if migration.up_to_date:
+            return 0
+        if not args.yes and not confirm(migration_confirmation(migration)):
+            print("Cancelled.")
+            return 0
+        try:
+            result = apply_migration(migration, confirmed=True)
+        except MigrationInterrupted as exc:
+            print(f"pb: {literal_text(exc)}", file=sys.stderr)
+            return 130
+        migrated = len(result.replaced) + len(result.created)
+        print(console_text(
+            f"Migrated {migrated} files ({len(result.replaced)} replaced, "
+            f"{len(result.created)} created)."
+        ))
+        if result.backup_dir is not None:
+            print(console_text(literal_text(f"Backups saved to: {result.backup_dir}")))
+            if result.manifest is not None:
+                print(console_text(literal_text(f"Backup manifest: {result.manifest}")))
+        if harness == "claude":
+            print("Next: pb init. Native Claude Code: /curate. "
+                  "pb configure and pb curate do not select Claude Code yet.")
+            print("Select your model in Claude Code before native curation.")
+        return 0
     state = summarize_install(plan)
     for line in install_preview(plan, state):
         print(console_text(line))

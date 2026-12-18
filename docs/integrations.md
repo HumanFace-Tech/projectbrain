@@ -36,6 +36,40 @@ Use `/project-brain initial`, `/project-brain inbox`, `/project-brain changes`, 
 
 Project Brain installs a normal `SKILL.md` directory with relative references, templates, and the standard `project-brain` name. It does not install a custom Hermes named agent. Hermes documents skill slash commands and the Agent Skills format in its [skills guide](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills); see its [CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands) and [configuration guide](https://hermes-agent.nousresearch.com/docs/user-guide/configuration) for model, endpoint, and permission settings.
 
+## Claude Code install and migration
+
+The Claude Code installer places the shared skill in `skills/project-brain/`, the native `/curate` adapter in `skills/curate/SKILL.md`, and the curator agent in `agents/project-brain-curator.md`. Use an explicit harness for both preview and install:
+
+```sh
+pb install --harness claude --dry-run
+pb install --harness claude
+```
+
+The preview inspects the managed destinations and reports missing, identical, and differing files. A dry run writes nothing. A normal install creates missing files only and refuses to overwrite differing files. It does not run Claude Code, invoke a model, or change Claude Code settings or permissions.
+
+To replace differing managed files from an older install, explicitly request migration:
+
+```sh
+pb install --harness claude --migrate --dry-run
+pb install --harness claude --migrate
+```
+
+Review the preview before proceeding. Without `--yes`, migration asks for confirmation in an interactive terminal. In non-interactive use, pass `--yes` explicitly to give consent. `--migrate` requires `--harness claude`. Migration backs up differing managed files, replaces them with the bundled versions, and creates missing managed files. Identical files remain unchanged.
+
+The backup directory is created under the resolved Claude profile as `.projectbrain-migration-backup-<random>/`. Its `files/` tree preserves each replaced file's profile-relative path. `manifest.json` records the harness, relative original path, backup path, original permission mode (decimal and octal), byte size, and SHA-256 digest. The backup directory and its files are private (mode `0700` for directories and `0600` for backup files and manifest). The original permission mode is recorded in the manifest; backup-file mode is `0600`.
+
+Migration is not transactional across files. If it fails after publishing some files, the error reports the known number created or replaced and warns when an in-flight publication may also have completed. Inspect the destinations rather than relying on that count alone. Completed backups remain in place. If backup creation itself fails, an incomplete backup may remain. Migration does not automatically roll back either case.
+
+To recover, inspect the reported backup and manifest and restore files individually. Before restoring a replaced file, compare the current destination with the version migration installed and preserve any edits made since migration. Restore only when you have confirmed that doing so will not discard later work; use the manifest's `mode_octal` value when restoring the original permissions. Missing files have no backup entry, and migration does not remove them during recovery. Do not copy the whole backup tree over the profile.
+
+Migration only manages the paths in the current bundled install plan. It does not delete extra legacy commands, unknown files, or other profile content. It leaves them for manual review.
+
+The migration uses a non-blocking exclusive advisory lock at `.projectbrain-install.lock` in the profile. The lock file persists after a migration; the OS releases the lock when the process exits, so an existing unlocked file is not a stale lock to delete. A concurrent migration that holds the lock causes the new migration to stop with a busy-lock error. This lock does not stop Claude Code or other programs from editing files. Stop concurrent profile edits during preview and migration, and use only a trusted profile writable by the same user running `pb`. These checks and the lock are not a sandbox or protection against a hostile same-user process.
+
+By default, Claude Code uses `CLAUDE_CONFIG_DIR` when set, otherwise `~/.claude`. Set `CLAUDE_CONFIG_DIR` to an absolute path to select another profile. `pb install --harness claude --home PATH` instead selects `PATH/.claude` and ignores profile environment overrides. For a test or isolated preview, use `--home` with a disposable directory; without it, the command can inspect or change the selected real profile.
+
+The installed `/curate` entry point runs inside Claude Code and uses its active model and inherited permissions. The CLI installer does not configure those settings, add a CLI sandbox, or provide a protected production runner. Native curation is not run by either install command. Select and review Claude Code's model and permission configuration before invoking `/curate`; it is not the same as `pb curate`, which does not currently select Claude Code.
+
 ## Model and endpoint selection
 
 Project Brain does not call an LLM API itself. The CLI shells out to `opencode run` or finite `hermes chat --oneshot -q ...`. The explicit Hermes `--oneshot` flag avoids relying on `-q` behavior that differs between TTY and non-TTY contexts. Check the [Hermes CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands) for the installed version. Configure provider credentials, custom endpoints, local inference, or a LlamaSwap route in the corresponding harness. Keep keys in the harness's secret store or environment, never in the project configuration or tracked knowledge.
