@@ -92,10 +92,19 @@ def capture_hold(fields: object, paths: object = ()) -> IntakeHold:
         except TypeError:
             return IntakeHold(True, UNCERTAIN_HOLD_REASON, (), True)
     result = sensitivity.assess_fields(values)
-    try:
-        evidence = list(paths)  # type: ignore[arg-type]
-    except TypeError:
-        return IntakeHold(True, UNCERTAIN_HOLD_REASON, tuple(result.categories), True)
+    if isinstance(paths, str):
+        evidence: list[object] = [paths]
+    elif paths is None or isinstance(paths, (bytes, bytearray)):
+        return IntakeHold(
+            True, UNCERTAIN_HOLD_REASON, tuple(result.categories), True
+        )
+    else:
+        try:
+            evidence = list(paths)  # type: ignore[arg-type]
+        except TypeError:
+            return IntakeHold(
+                True, UNCERTAIN_HOLD_REASON, tuple(result.categories), True
+            )
     if any(sensitivity.name_evaluation_detected(path) for path in evidence):
         categories = tuple(dict.fromkeys((*result.categories, "name_evaluation")))
         return IntakeHold(True, SENSITIVE_HOLD_REASON, categories, result.uncertain)

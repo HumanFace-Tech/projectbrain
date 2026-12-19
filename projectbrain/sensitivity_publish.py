@@ -1282,6 +1282,18 @@ def _read_shelf_file(
     return data, (before.st_dev, before.st_ino), before.st_nlink, ""
 
 
+def _published_file_mode() -> int:
+    """Return the mode a normally created shelf file would get under the umask.
+
+    The candidate temp is created private in the private review directory.
+    The published file takes the mode a plain file creation would have taken,
+    so a shelf page stays readable to the repository's readers.
+    """
+    current = os.umask(0o022)
+    os.umask(current)
+    return 0o666 & ~current
+
+
 def _shelf_target_stat(
     parent_fd: int, name: str
 ) -> tuple[tuple[int, int, int, int] | None, str]:
@@ -1529,6 +1541,13 @@ def _recover_linked_temp(
                 ),
             )
         try:
+            os.fsync(private_fd)
+        except OSError:
+            return (
+                None,
+                "private review directory sync failed; recovery required",
+            )
+        try:
             os.fsync(parent_fd)
         except OSError:
             return (
@@ -1626,6 +1645,20 @@ def _write_shelf_candidate(
             return temp_error or (
                 "publication temporary file is unavailable; recovery required"
             )
+        if os.fstat(private_fd).st_dev != os.fstat(parent_fd).st_dev:
+            return (
+                "destination is on a different filesystem than private "
+                "storage; publication is unavailable"
+            )
+        try:
+            os.chmod(
+                record.temp_name, _published_file_mode(), dir_fd=private_fd
+            )
+        except OSError:
+            return (
+                "publication temporary file mode could not be set; "
+                "recovery required"
+            )
         pinned, pin_error = _shelf_target_stat(parent_fd, target_name)
         if pin_error:
             return f"{pin_error}; recovery required"
@@ -1716,6 +1749,12 @@ def _write_shelf_candidate(
                 )
             except OSError:
                 return "shelf publication failed; recovery required"
+        try:
+            os.fsync(private_fd)
+        except OSError:
+            return (
+                "private review directory sync failed; recovery required"
+            )
         try:
             os.fsync(parent_fd)
         except OSError:

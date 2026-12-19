@@ -164,15 +164,35 @@ class CaptureHoldTests(CaptureGateCase):
                          [receipt.relative_to(self.root).as_posix()])
 
     def test_evidence_path_with_a_name_and_evaluation_is_held(self) -> None:
-        source = self.write("notes/Jane Doe performance review.txt", "notes\n")
-        relative = source.relative_to(self.root).as_posix()
-        with self.assertRaises(ProjectBrainError) as raised:
-            capture(self.root, "Approved summary of the change", [relative])
-        message = str(raised.exception)
-        self.assertIn("capture held", message)
-        self.assertIn("name_evaluation", message)
-        self.assertNotIn("Jane Doe", message)
-        self.assertEqual(self.inbox_files(), [])
+        for relative in (
+            "notes/Jane Doe performance review.txt",
+            "notes/Jane Doe performance evaluation.txt",
+            "notes/Jane Doe performance reviews.txt",
+            "notes/Jane Doe performance appraisal.txt",
+            "notes/Jane Doe annual review.txt",
+        ):
+            with self.subTest(relative=relative):
+                source = self.write(relative, "notes\n")
+                with self.assertRaises(ProjectBrainError) as raised:
+                    capture(
+                        self.root,
+                        "Approved summary of the change",
+                        [source.relative_to(self.root).as_posix()],
+                    )
+                message = str(raised.exception)
+                self.assertIn("capture held", message)
+                self.assertIn("name_evaluation", message)
+                self.assertNotIn("Jane Doe", message)
+                self.assertEqual(self.inbox_files(), [])
+
+    def test_bare_string_evidence_path_is_scanned_as_one_path(self) -> None:
+        hold = sensitivity_gate.capture_hold(
+            ["Approved summary of the change"],
+            "notes/Jane Doe performance review.txt",
+        )
+        self.assertTrue(hold.held)
+        self.assertIn("name_evaluation", hold.categories)
+        self.assertNotIn("Jane Doe", hold.message())
 
     def test_clean_capture_is_written(self) -> None:
         receipt = capture(self.root, "Approved summary of the parser change", [])

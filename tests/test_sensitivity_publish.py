@@ -304,6 +304,10 @@ class PublishSuccessTests(PublishCase):
         self.assertEqual(
             (self.root / DESTINATION).read_bytes(), CANDIDATE
         )
+        self.assertEqual(
+            (self.root / DESTINATION).stat().st_mode & 0o777,
+            sensitivity_publish._published_file_mode(),
+        )
         archive = self.archive_file_for(staged, item)
         self.assertEqual(archive.read_bytes(), source.read_bytes())
         self.assert_state_content_free()
