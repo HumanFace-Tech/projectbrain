@@ -23,3 +23,9 @@
 ## 4. Integration
 
 - [ ] 4.1 Run applicable offline tests, wheel lifecycle, lint, diff checks and strict OpenSpec validation against the exact release snapshot; record remaining unverified behavior.
+
+## Execution and handoff
+
+- The committed subset passed 619 tests with sandbox tests required, Ruff, wheel lifecycle and strict OpenSpec validation in a disposable checkout. This does not verify the unfinished working-tree prototypes or complete the integration gate.
+- Tasks 2.2–2.3 remain blocked: a written policy and fake executable do not establish that the actual Claude request uses the approved endpoint and model. The required runtime/egress decision is recorded in `BLOCKERS.md`; no production Claude dispatch is enabled.
+- Policy parsing and fail-closed Claude selection are uncommitted prototypes, not completed tasks. Preserve them and the unrelated release work. No real-profile installation or live model call was made.
