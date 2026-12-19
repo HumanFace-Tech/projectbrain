@@ -20,7 +20,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from projectbrain import worker_reservation
+from projectbrain import worker_admission, worker_reservation
+from projectbrain.worker_admission import (
+    DEFAULT_MIN_PENDING_RECEIPTS,
+    DEFAULT_QUIET_SECONDS,
+    LOCK_FREE,
+    MAX_TIMESTAMP_SECONDS,
+    REASON_MALFORMED_FACTS,
+    STATE_PENDING,
+    AdmissionFacts,
+    ReceiptFact,
+    evaluate_worker_admission,
+)
 from projectbrain.worker_reservation import (
     DEFAULT_COOLDOWN_SECONDS,
     LOCK_NAME,
@@ -396,11 +407,11 @@ class GateTests(ReservationCase):
             {"route_support": "verified-async-ish"},
             {"route_support": 1},
             {
-                "now_seconds": worker_reservation._MAX_TIMESTAMP,
+                "now_seconds": MAX_TIMESTAMP_SECONDS,
                 "cooldown_seconds": 1,
             },
             {
-                "now_seconds": worker_reservation._MAX_TIMESTAMP - 10,
+                "now_seconds": MAX_TIMESTAMP_SECONDS - 10,
                 "cooldown_seconds": 11,
             },
         ]
@@ -415,7 +426,7 @@ class GateTests(ReservationCase):
     def test_a_window_that_ends_at_the_maximum_timestamp_round_trips(
         self,
     ) -> None:
-        edge = worker_reservation._MAX_TIMESTAMP
+        edge = MAX_TIMESTAMP_SECONDS
 
         result = self.reserve(now_seconds=edge - 300, cooldown_seconds=300)
 
@@ -424,6 +435,62 @@ class GateTests(ReservationCase):
         view = read_reservation(self.root)
         self.assertTrue(view.available)
         self.assertEqual(view.reservation, Reservation(edge - 300, edge, 300))
+
+    def test_the_shared_maximum_timestamp_matches_admission_at_the_boundary(
+        self,
+    ) -> None:
+        edge = MAX_TIMESTAMP_SECONDS
+        self.assertEqual(edge, 253_402_300_799)
+        self.assertEqual(worker_admission.MAX_TIMESTAMP_SECONDS, edge)
+        self.assertIs(worker_reservation.MAX_TIMESTAMP_SECONDS, edge)
+
+        receipt_facts = tuple(
+            ReceiptFact(
+                input_id=f"receipt-{index:02d}",
+                digest=f"{index:064x}",
+                state=STATE_PENDING,
+                captured_at_seconds=edge - DEFAULT_QUIET_SECONDS,
+                size_bytes=100,
+                estimated_tokens=20,
+            )
+            for index in range(DEFAULT_MIN_PENDING_RECEIPTS)
+        )
+
+        def admission(now: int):
+            return evaluate_worker_admission(
+                AdmissionFacts(
+                    now_seconds=now,
+                    receipts=receipt_facts,
+                    opt_in=True,
+                    route_support=ROUTE_VERIFIED_ASYNC,
+                    lock_state=LOCK_FREE,
+                )
+            )
+
+        admitted = admission(edge)
+        self.assertTrue(admitted.admitted, admitted.reason)
+        refused = admission(edge + 1)
+        self.assertFalse(refused.admitted)
+        self.assertEqual(refused.reason, REASON_MALFORMED_FACTS)
+        self.assertEqual(refused.selected, ())
+
+        accepted = self.reserve(now_seconds=edge, cooldown_seconds=0)
+        self.assertTrue(accepted.ok, accepted.reason)
+        self.assertEqual(accepted.reservation, Reservation(edge, edge, 0))
+
+        for overrides in (
+            {"now_seconds": edge + 1, "cooldown_seconds": 0},
+            {"now_seconds": edge, "cooldown_seconds": 1},
+        ):
+            with self.subTest(overrides=overrides):
+                result = self.reserve(**overrides)
+                self.assertFalse(result.ok)
+                self.assertEqual(result.reason, REASON_INVALID_REQUEST)
+                self.assertFalse(result.changed)
+
+        view = read_reservation(self.root)
+        self.assertTrue(view.available)
+        self.assertEqual(view.reservation, Reservation(edge, edge, 0))
 
     def test_an_unsupported_platform_is_refused_without_touching_storage(
         self,

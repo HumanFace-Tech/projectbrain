@@ -2,10 +2,12 @@
 
 This module is an offline preparation primitive for a future background worker.
 It takes an explicit tuple of :class:`~projectbrain.receipt_snapshot.ApprovedReceipt`
-approvals, takes the same ``O_EXCL`` project lock the CLI uses, runs a fresh
-bounded inbox preflight and guard under that lock, recomputes the uniqueness
-evidence and exact approval values from the fresh scan, and seals each approved
-receipt through :mod:`projectbrain.receipt_snapshot`.
+approvals, verifies the canonical Git worktree root and Git directory, takes
+the same ``O_EXCL`` project lock the CLI uses, re-verifies the Git directory
+under that lock, runs a fresh bounded inbox preflight and guard under that
+lock, recomputes the uniqueness evidence and exact approval values from the
+fresh scan, and seals each approved receipt through
+:mod:`projectbrain.receipt_snapshot`.
 
 A successful bundle is only a set of sealed handles for the exact approved
 bytes. It is not an atomic snapshot of the repository: files are captured one
@@ -14,16 +16,22 @@ inbox entry or rewrite an unopened file while the batch is in progress. The
 fresh scan is point-in-time evidence under that lock, not proof that a receipt
 is unique now. Caller approvals are explicit but are not semantic review,
 authorization, read isolation, route capability, or proof that a worker ran.
-No harness, model, provider, profile, route, journal, acknowledgment, network
-call, or child process is started here.
+The only child process this module starts is the bounded local Git lookup that
+verifies the worktree root and Git directory. No harness, model, provider,
+profile, route, journal, acknowledgment, network call or dispatch is started
+here.
 
-Refusals are content-free and fail closed. Captures are bounded to at most 20
-receipts and 128 KiB of declared bytes before any file is captured. Every
-sealed handle obtained before a later refusal or exception is closed, and a
-bundle is returned only when the whole batch succeeds. An unsupported platform
-is reported as ``unsupported``; it never falls back to writable or on-disk
-storage. A busy, symlinked, or otherwise unusable lock is refused without
-removing a lock file this call did not create.
+Refusals are content-free and fail closed. The root must be the real Git
+worktree root; it is resolved read only before the project lock is created and
+resolved again under that lock, so a non-Git directory, a subdirectory or a
+repository that changed in the meantime is refused, and a root reached through
+a symlink is refused by the same lock preflight the CLI applies. Captures are
+bounded to at most 20 receipts and 128 KiB of declared bytes before any file is
+captured. Every sealed handle obtained before a later refusal or exception is
+closed, and a bundle is returned only when the whole batch succeeds. An
+unsupported platform is reported as ``unsupported``; it never falls back to
+writable or on-disk storage. A busy, symlinked, or otherwise unusable lock is
+refused without removing a lock file this call did not create.
 
 Cancellation and ownership limits
 ---------------------------------
@@ -45,7 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
-from . import approved_snapshot, ingestion, receipt_snapshot
+from . import approved_snapshot, ingestion, receipt_snapshot, worker_reservation
 from .approved_snapshot import ApprovedSnapshot
 from .errors import ProjectBrainError
 from .receipt_snapshot import ApprovedReceipt, ReceiptSnapshotOutcome
@@ -308,6 +316,9 @@ def _validate_approvals(
 def _capture_with_lock(
     root: Path, approvals: tuple[ApprovedReceipt, ...]
 ) -> BatchSnapshotOutcome:
+    gitdir, reason = worker_reservation._resolve_gitdir(root)
+    if gitdir is None:
+        return BatchSnapshotOutcome("blocked", reason=reason)
     lock = root / LOCK_NAME
     try:
         preflight_file(lock)
@@ -328,7 +339,7 @@ def _capture_with_lock(
             _write_all(fd, f"pid={os.getpid()}\n".encode("ascii"))
         except OSError:
             return BatchSnapshotOutcome("blocked", reason=REASON_LOCK_UNAVAILABLE)
-        return _capture_under_lock(root, approvals)
+        return _capture_under_lock(root, gitdir, approvals)
     finally:
         _close_descriptor(fd)
         if identity is not None:
@@ -336,8 +347,17 @@ def _capture_with_lock(
 
 
 def _capture_under_lock(
-    root: Path, approvals: tuple[ApprovedReceipt, ...]
+    root: Path,
+    gitdir: Path,
+    approvals: tuple[ApprovedReceipt, ...],
 ) -> BatchSnapshotOutcome:
+    current, reason = worker_reservation._resolve_gitdir(root)
+    if current is None:
+        return BatchSnapshotOutcome("blocked", reason=reason)
+    if current != gitdir:
+        return BatchSnapshotOutcome(
+            "blocked", reason=worker_reservation.REASON_STATE_CHANGED
+        )
     try:
         config: Config = load_config(root)
     except (ProjectBrainError, OSError):

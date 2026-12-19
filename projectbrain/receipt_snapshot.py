@@ -517,7 +517,5 @@ def _name_matches_id(name: str, receipt_id: str) -> bool:
     return True
 
 
-def _seal_reason(exc: OSError) -> str:
-    if len(exc.args) > 1 and isinstance(exc.args[1], str):
-        return exc.args[1]
+def _seal_reason(_exc: OSError) -> str:
     return "the snapshot could not be sealed"

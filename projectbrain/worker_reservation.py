@@ -263,7 +263,11 @@ from pathlib import Path
 
 from .errors import ProjectBrainError, git_environment
 from .safepath import preflight_file
-from .worker_admission import ROUTE_UNAVAILABLE, ROUTE_VERIFIED_ASYNC
+from .worker_admission import (
+    MAX_TIMESTAMP_SECONDS,
+    ROUTE_UNAVAILABLE,
+    ROUTE_VERIFIED_ASYNC,
+)
 
 __all__ = [
     "DEFAULT_COOLDOWN_SECONDS",
@@ -305,7 +309,6 @@ LOCK_NAME = ".projectbrain.lock"
 _STATE_DIRECTORY = "projectbrain"
 _STATE_NAME = "worker-reservation.json"
 
-_MAX_TIMESTAMP = 253_402_300_799
 _PRIVATE_MODE_MASK = 0o077
 _GIT_TIMEOUT_SECONDS = 15.0
 
@@ -642,13 +645,13 @@ def _validate_request(
         return REASON_INVALID_REQUEST
     if not _valid_cooldown(cooldown_seconds):
         return REASON_INVALID_REQUEST
-    if now_seconds + cooldown_seconds > _MAX_TIMESTAMP:
+    if now_seconds + cooldown_seconds > MAX_TIMESTAMP_SECONDS:
         return REASON_INVALID_REQUEST
     return ""
 
 
 def _valid_timestamp(value: object) -> bool:
-    return type(value) is int and 0 <= value <= _MAX_TIMESTAMP
+    return type(value) is int and 0 <= value <= MAX_TIMESTAMP_SECONDS
 
 
 def _valid_cooldown(value: object) -> bool:

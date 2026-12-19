@@ -1292,6 +1292,25 @@ class PlatformTests(ReceiptCase):
         self.assertFalse(outcome.sealed)
         self.assertIsNone(outcome.snapshot)
 
+    def test_a_sealing_oserror_message_is_never_echoed(self) -> None:
+        relative = f"knowledge/inbox/{RECEIPT_ID}.md"
+        self.write(relative, receipt_text())
+        approval = self.approve(relative)
+        sentinel = "SEAL-OSERROR-SENTINEL /private/secret/path"
+        with patch(
+            "projectbrain.approved_snapshot.sealed_bytes_fd",
+            side_effect=OSError(errno.EIO, sentinel),
+        ):
+            outcome = self.capture_receipt(approval)
+        self.assertEqual(outcome.status, "unsupported")
+        self.assertTrue(outcome.blocked)
+        self.assertFalse(outcome.sealed)
+        self.assertIsNone(outcome.snapshot)
+        self.assertEqual(outcome.reason, "the snapshot could not be sealed")
+        self.assertNotIn("SEAL-OSERROR-SENTINEL", outcome.reason)
+        self.assertNotIn("private/secret", outcome.reason)
+        self.assertNotIn("SEAL-OSERROR-SENTINEL", str(outcome.manifest()))
+
     def test_missing_descriptor_traversal_fails_closed(self) -> None:
         relative = f"knowledge/inbox/{RECEIPT_ID}.md"
         self.write(relative, receipt_text())

@@ -1,7 +1,9 @@
 """Synthetic tests for the batch worker receipt snapshot primitive.
 
 Every repository is a disposable temporary Git repository. No harness, model,
-profile, network, route or real project is involved.
+profile, network, route or real project is involved. The only child process is
+the bounded local ``git`` lookup that resolves the worktree root and Git
+directory; the tests distinguish that lookup from any dispatch.
 """
 
 from __future__ import annotations
@@ -19,7 +21,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from projectbrain import approved_snapshot, ingestion, receipt_snapshot, worker_snapshot
+from projectbrain import (
+    approved_snapshot,
+    ingestion,
+    receipt_snapshot,
+    worker_reservation,
+    worker_snapshot,
+)
 from projectbrain.errors import ProjectBrainError
 from projectbrain.ingestion import InboxPreflight, UniquenessEvidence
 from projectbrain.receipt_snapshot import ApprovedReceipt, ReceiptSnapshotOutcome
@@ -646,6 +654,98 @@ class GuardAndFreshnessTests(WorkerSnapshotCase):
         self.assertFalse(self.lock.exists())
 
 
+class RootResolutionTests(WorkerSnapshotCase):
+    def test_subdirectory_root_is_refused_without_a_lock(self) -> None:
+        subdir = self.root / "knowledge"
+        subdir.mkdir(exist_ok=True)
+        _, approval = self.receipt_file()
+        with patch.object(
+            receipt_snapshot,
+            "capture_approved_receipt",
+            side_effect=AssertionError("capture started"),
+        ):
+            outcome = capture_approved_batch(subdir, (approval,))
+        self.assertFalse(outcome.sealed)
+        self.assertTrue(outcome.blocked)
+        self.assertEqual(outcome.reason, worker_reservation.REASON_NOT_A_WORKTREE)
+        self.assertIsNone(outcome.bundle)
+        self.assertNotIn(str(self.root), str(outcome.manifest()))
+        self.assertFalse((subdir / LOCK_NAME).exists())
+        self.assertFalse(self.lock.exists())
+
+    def test_non_git_root_is_refused_without_a_lock(self) -> None:
+        plain = self.base / "plain"
+        plain.mkdir()
+        _, approval = self.receipt_file()
+        with patch.object(
+            receipt_snapshot,
+            "capture_approved_receipt",
+            side_effect=AssertionError("capture started"),
+        ):
+            outcome = capture_approved_batch(plain, (approval,))
+        self.assertFalse(outcome.sealed)
+        self.assertTrue(outcome.blocked)
+        self.assertEqual(outcome.reason, worker_reservation.REASON_NOT_A_WORKTREE)
+        self.assertIsNone(outcome.bundle)
+        self.assertNotIn(str(plain), str(outcome.manifest()))
+        self.assertFalse((plain / LOCK_NAME).exists())
+        self.assertFalse(self.lock.exists())
+
+    def test_symlinked_root_is_refused_without_a_lock(self) -> None:
+        link = self.base / "repo-link"
+        link.symlink_to(self.root)
+        _, approval = self.receipt_file()
+        with patch.object(
+            receipt_snapshot,
+            "capture_approved_receipt",
+            side_effect=AssertionError("capture started"),
+        ):
+            outcome = capture_approved_batch(link, (approval,))
+        self.assertFalse(outcome.sealed)
+        self.assertTrue(outcome.blocked)
+        self.assertEqual(outcome.reason, REASON_LOCK_UNAVAILABLE)
+        self.assertIsNone(outcome.bundle)
+        self.assertNotIn(str(self.root), str(outcome.manifest()))
+        self.assertTrue(link.is_symlink())
+        self.assertFalse((link / LOCK_NAME).exists())
+        self.assertFalse(self.lock.exists())
+
+    def test_repository_change_under_lock_is_refused(self) -> None:
+        _, approval = self.receipt_file()
+        real_resolve = worker_reservation._resolve_gitdir
+        calls: list[Path] = []
+        lock_held: list[bool] = []
+
+        def flaky_resolve(root: Path):
+            calls.append(Path(root))
+            if len(calls) == 1:
+                return real_resolve(root)
+            lock_held.append(self.lock.is_file())
+            return self.base / "other-git-dir", ""
+
+        with (
+            patch.object(
+                worker_reservation,
+                "_resolve_gitdir",
+                side_effect=flaky_resolve,
+            ),
+            patch.object(
+                receipt_snapshot,
+                "capture_approved_receipt",
+                side_effect=AssertionError("capture started"),
+            ),
+        ):
+            outcome = self.batch((approval,))
+        self.assertFalse(outcome.sealed)
+        self.assertTrue(outcome.blocked)
+        self.assertEqual(outcome.reason, worker_reservation.REASON_STATE_CHANGED)
+        self.assertIsNone(outcome.bundle)
+        self.assertNotIn(str(self.root), str(outcome.manifest()))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(lock_held, [True])
+        self.assertFalse(self.lock.exists())
+
+
 class LockTests(WorkerSnapshotCase):
     def test_busy_lock_is_refused_and_left_untouched(self) -> None:
         _, approval = self.receipt_file()
@@ -817,7 +917,7 @@ class UnsupportedAndCleanupTests(WorkerSnapshotCase):
         self.assertEqual(outcome.status, "unsupported")
         self.assertFalse(outcome.sealed)
         self.assertIsNone(outcome.bundle)
-        self.assertEqual(outcome.reason, "sealed snapshots are unavailable")
+        self.assertEqual(outcome.reason, "the snapshot could not be sealed")
         self.assertIsNotNone(first_snapshot)
         assert first_snapshot is not None
         self.assertFalse(first_snapshot.sealed)
@@ -1114,31 +1214,63 @@ class SuccessAndOwnershipTests(WorkerSnapshotCase):
         self.assertEqual(descriptor_count(), baseline)
         self.assertFalse(self.lock.exists())
 
-    def test_success_starts_no_child_process(self) -> None:
-        _, approval = self.receipt_file()
+    def run_with_git_lookup_only(self, approvals):
+        real_run = subprocess.run
+        real_popen = subprocess.Popen
+        calls: list[list[str]] = []
+        allowed = (
+            ["git", "rev-parse", "--show-toplevel"],
+            ["git", "rev-parse", "--absolute-git-dir"],
+        )
+
+        def guard(argv):
+            command = list(argv)
+            if command not in allowed:
+                raise AssertionError("unexpected child process")
+            return command
+
+        def run(argv, *args, **kwargs):
+            calls.append(guard(argv))
+            return real_run(argv, *args, **kwargs)
+
+        def popen(argv, *args, **kwargs):
+            guard(argv)
+            return real_popen(argv, *args, **kwargs)
+
         with (
-            patch("subprocess.run", side_effect=AssertionError("child launched")),
-            patch("subprocess.Popen", side_effect=AssertionError("child launched")),
+            patch("subprocess.run", side_effect=run),
+            patch("subprocess.Popen", side_effect=popen),
             patch("os.system", side_effect=AssertionError("child launched")),
             patch("os.fork", side_effect=AssertionError("child launched")),
         ):
-            outcome = self.batch((approval,))
+            outcome = self.batch(approvals)
+        return outcome, calls
+
+    def test_success_invokes_only_bounded_git_lookup_and_no_dispatch(self) -> None:
+        _, approval = self.receipt_file()
+        outcome, calls = self.run_with_git_lookup_only((approval,))
         self.assertTrue(outcome.sealed, outcome.reason)
+        self.assertTrue(calls)
+        self.assertTrue(
+            all(
+                call[1:]
+                in (
+                    ["rev-parse", "--show-toplevel"],
+                    ["rev-parse", "--absolute-git-dir"],
+                )
+                for call in calls
+            )
+        )
         assert outcome.bundle is not None
         outcome.bundle.close()
 
-    def test_refusal_starts_no_child_process(self) -> None:
+    def test_refusal_invokes_only_bounded_git_lookup_and_no_dispatch(self) -> None:
         _, approval = self.receipt_file()
         self.write("knowledge/inbox/raw.md", f"# Raw\n\n{SENTINEL}\n")
-        with (
-            patch("subprocess.run", side_effect=AssertionError("child launched")),
-            patch("subprocess.Popen", side_effect=AssertionError("child launched")),
-            patch("os.system", side_effect=AssertionError("child launched")),
-            patch("os.fork", side_effect=AssertionError("child launched")),
-        ):
-            outcome = self.batch((approval,))
+        outcome, calls = self.run_with_git_lookup_only((approval,))
         self.assertFalse(outcome.sealed)
         self.assertIsNone(outcome.bundle)
+        self.assertTrue(calls)
         self.assertFalse(self.lock.exists())
 
 

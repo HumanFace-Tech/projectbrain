@@ -129,6 +129,7 @@ __all__ = [
     "LOCK_FREE",
     "LOCK_UNKNOWN",
     "MAX_RECEIPT_FACTS",
+    "MAX_TIMESTAMP_SECONDS",
     "REASON_BUDGET",
     "REASON_CANCELLED",
     "REASON_COOLDOWN",
@@ -166,6 +167,7 @@ HARD_MAX_ESTIMATED_TOKENS = DEFAULT_MAX_ESTIMATED_TOKENS
 HARD_MAX_DEADLINE_SECONDS = DEFAULT_DEADLINE_SECONDS
 
 MAX_RECEIPT_FACTS = 5000
+MAX_TIMESTAMP_SECONDS = 253_402_300_799
 
 ROUTE_UNAVAILABLE = "unavailable"
 ROUTE_VERIFIED_ASYNC = "verified-async"
@@ -199,7 +201,6 @@ REASON_BUDGET = "receipts within the admission budget are below the threshold"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _MAX_COUNT = 1_000_000_000
-_MAX_TIMESTAMP = 253_402_300_799_999
 
 
 class _Invalid(Exception):
@@ -381,12 +382,12 @@ def _validate_facts(
     policy = _validate_policy(facts.policy)
     if type(facts.opt_in) is not bool or type(facts.cancelled) is not bool:
         raise _Invalid
-    if not _int_between(facts.now_seconds, 0, _MAX_TIMESTAMP):
+    if not _int_between(facts.now_seconds, 0, MAX_TIMESTAMP_SECONDS):
         raise _Invalid
     now = facts.now_seconds
     last = facts.last_attempt_at_seconds
     if last is not None and (
-        not _int_between(last, 0, _MAX_TIMESTAMP) or last > now
+        not _int_between(last, 0, MAX_TIMESTAMP_SECONDS) or last > now
     ):
         raise _Invalid
     if facts.route_support not in (ROUTE_UNAVAILABLE, ROUTE_VERIFIED_ASYNC):
