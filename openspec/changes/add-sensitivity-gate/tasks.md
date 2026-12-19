@@ -16,3 +16,14 @@
 - [ ] 3.2 Document human review, native harness and isolation limits; verify examples and affected asset contracts.
 - [ ] 3.3 Review the whole feature for privacy, consent, race and recovery failures, then rerun synthetic tests.
 - [ ] 3.4 Run applicable offline integration tests, lint and strict OpenSpec validation against the release snapshot; record limitations.
+
+## Handoff
+
+- Additive offline sensitivity assessment and private byte-intake primitives
+  have synthetic coverage and security review. They do not authorize any input
+  or enforce a gate on existing capture, native invocation, or curation paths.
+  No task is complete until its full behavior is implemented and verified.
+- Unreviewed legacy receipt admission needs a decision: exact-version human
+  approval protects default hold but changes legacy zero-step eligibility.
+  Until resolved, do not claim universal enforcement or treat a pattern
+  nonmatch as approval. Private file checks are point-in-time, not isolation.

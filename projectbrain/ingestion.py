@@ -86,6 +86,7 @@ __all__ = [
     "receipt_uniqueness",
     "stage_raw_input",
     "staged_relative_path",
+    "store_private_intake",
     "verify_input_digest",
 ]
 
@@ -816,6 +817,286 @@ def stage_raw_input(
                 pass
         os.close(parent_fd)
 
+
+_PRIVATE_INTAKE_REVIEW_SUFFIX = "operator review required"
+
+
+def _private_intake_read_reason(error: str) -> str:
+    if error == "missing input":
+        return "private intake destination is missing"
+    if error == "symlinked input":
+        return "private intake destination is a symlink"
+    if error == "not private":
+        return "private intake destination is not private"
+    if error == "unsupported file type":
+        return "private intake destination is not a regular file"
+    if error == "oversized input":
+        return "private intake destination exceeds size limit"
+    if error == "changed entry":
+        return "private intake destination changed during verification"
+    return "private intake destination is unreadable"
+
+
+def _inspect_private_intake_copy(
+    parent_fd: int,
+    name: str,
+    digest: str,
+    size: int,
+    max_bytes: int,
+) -> tuple[bool, str, tuple[int, int] | None]:
+    """Read one private intake copy and pin its observed identity."""
+    label = "private intake destination"
+    data, identity, read_error = _read_private_entry(
+        parent_fd, name, max_bytes
+    )
+    if read_error or data is None or identity is None:
+        return False, _private_intake_read_reason(read_error), None
+    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+        return False, "private intake destination holds a different version", identity
+    ok, reason = _entry_still_private(parent_fd, name, identity, label)
+    if not ok:
+        return False, reason, identity
+    return True, "", identity
+
+
+def _verify_private_intake_copy(
+    worktree: Path,
+    parent_fd: int,
+    staging_parts: tuple[str, ...],
+    identities: tuple[tuple[int, int], ...],
+    name: str,
+    digest: str,
+    size: int,
+    max_bytes: int,
+    expected_identity: tuple[int, int] | None,
+) -> tuple[bool, str]:
+    """Final point-in-time verification of one private intake copy."""
+    label = "private intake destination"
+    ok, reason = _verify_chain_identities(worktree, staging_parts, identities)
+    if not ok:
+        return False, reason
+    mode_error = private_directory_error(worktree, staging_parts)
+    if mode_error:
+        return False, mode_error
+    ok, reason, identity = _inspect_private_intake_copy(
+        parent_fd, name, digest, size, max_bytes
+    )
+    if not ok:
+        return False, reason
+    if expected_identity is not None and identity != expected_identity:
+        return False, "private intake destination changed during verification"
+    ok, reason = _verify_chain_identities(worktree, staging_parts, identities)
+    if not ok:
+        return False, reason
+    mode_error = private_directory_error(worktree, staging_parts)
+    if mode_error:
+        return False, mode_error
+    ok, reason = _entry_still_private(parent_fd, name, identity, label)
+    if not ok:
+        return False, reason
+    return True, ""
+
+
+def store_private_intake(
+    root: Path,
+    config: Config,
+    input_id: str,
+    data: bytes,
+    *,
+    suffix: str = ".md",
+) -> StagingResult:
+    """Store explicit original bytes in verified private staging only.
+
+    This is an additive private-intake primitive, not a complete sensitivity
+    gate, publication approval, or authorization for any existing capture or
+    inbox path. The caller supplies the exact bytes; no text decoding,
+    rewriting, deletion, model call, profile access, or network use occurs.
+    Unsafe storage, permissions, ignore/tracked state, and symlinks fail closed.
+
+    Failed destinations are never unlinked, truncated, overwritten, or
+    repaired: partial or existing bytes are preserved for operator review with
+    a fixed content-free reason. Verification is point-in-time only and does
+    not provide same-UID isolation; a downstream consumer must revalidate the
+    exact bytes it consumes.
+    """
+    if not isinstance(input_id, str) or not _INPUT_ID.fullmatch(input_id):
+        return StagingResult(
+            "blocked", None, None, None, None, None, "invalid input id"
+        )
+    if not isinstance(data, bytes):
+        return StagingResult(
+            "blocked", input_id, None, None, None, None,
+            "input bytes are unavailable",
+        )
+    digest = hashlib.sha256(data).hexdigest()
+    size = len(data)
+
+    def blocked(
+        reason: str, staged_path: str | None = None
+    ) -> StagingResult:
+        return StagingResult(
+            "blocked", input_id, digest, size, None, staged_path, reason
+        )
+
+    if not isinstance(suffix, str) or suffix.lower() not in ALLOWED_SUFFIXES:
+        return blocked("unsupported file type")
+    suffix = suffix.lower()
+    max_bytes = _bounds()["file_bytes"]
+    if size > max_bytes:
+        return blocked("input exceeds size limit")
+    if not _secure_io_supported():
+        return blocked(
+            "secure directory traversal unsupported on this platform"
+        )
+    try:
+        check_config(root, config)
+    except ProjectBrainError:
+        return blocked("invalid project configuration")
+    storage = preflight_private_storage(root)
+    if not storage.ok:
+        return blocked(storage.reason)
+    worktree, error = _private_worktree(root)
+    if worktree is None:
+        return blocked(error)
+    staged_rel = staged_relative_path(input_id, digest, suffix)
+    if _private_parts(staged_rel) is None:
+        return blocked("private path is not contained", staged_rel)
+    staging_parts = _private_parts(PRIVATE_STAGING_DIR)
+    assert staging_parts is not None
+
+    def review_blocked(reason: str) -> StagingResult:
+        return blocked(
+            f"{reason}; {_PRIVATE_INTAKE_REVIEW_SUFFIX}", staged_rel
+        )
+
+    def git_state_error() -> str:
+        try:
+            if _git_tracked(worktree, PRIVATE_DIR):
+                return "private storage is tracked by Git"
+            if not _git_ignored(worktree, staged_rel):
+                return private_ignore_reason("private storage")
+            if _git_tracked(worktree, staged_rel):
+                return "private storage is tracked by Git"
+        except ProjectBrainError as exc:
+            return str(exc)
+        return ""
+
+    git_error = git_state_error()
+    if git_error:
+        return blocked(git_error, staged_rel)
+    mode_error = private_directory_error(worktree, staging_parts)
+    if mode_error:
+        return blocked(mode_error, staged_rel)
+    parent_fd, identities, chain_error = _walk_chain(
+        worktree, staging_parts, create=True
+    )
+    if parent_fd is None:
+        return blocked(
+            chain_error or "private path is unavailable", staged_rel
+        )
+    created_name = Path(staged_rel).name
+    try:
+        ok, verify_error = _verify_chain_identities(
+            worktree, staging_parts, identities
+        )
+        if not ok:
+            return blocked(verify_error, staged_rel)
+        mode_error = private_directory_error(worktree, staging_parts)
+        if mode_error:
+            return blocked(mode_error, staged_rel)
+        flags = (
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        )
+        try:
+            target_fd = os.open(
+                created_name, flags, 0o600, dir_fd=parent_fd
+            )
+        except FileExistsError:
+            ok, pin_error, pinned_identity = _inspect_private_intake_copy(
+                parent_fd, created_name, digest, size, max_bytes
+            )
+            if not ok:
+                return review_blocked(pin_error)
+            git_error = git_state_error()
+            if git_error:
+                return review_blocked(git_error)
+            ok, verify_reason = _verify_private_intake_copy(
+                worktree,
+                parent_fd,
+                staging_parts,
+                identities,
+                created_name,
+                digest,
+                size,
+                max_bytes,
+                pinned_identity,
+            )
+            if not ok:
+                return review_blocked(verify_reason)
+            return StagingResult(
+                "staged", input_id, digest, size, None, staged_rel, ""
+            )
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                return review_blocked(
+                    "private intake destination is a symlink"
+                )
+            if exc.errno in {errno.EACCES, errno.EPERM}:
+                return review_blocked(
+                    "private intake destination is inaccessible"
+                )
+            return review_blocked(
+                "private intake destination is unavailable"
+            )
+        try:
+            try:
+                opened = os.fstat(target_fd)
+                created_identity = (opened.st_dev, opened.st_ino)
+                if not stat_module.S_ISREG(opened.st_mode):
+                    return review_blocked(
+                        "private intake destination is not a regular file"
+                    )
+                os.fchmod(target_fd, 0o600)
+                _write_all(target_fd, data)
+                os.fsync(target_fd)
+                after = os.fstat(target_fd)
+                if (after.st_dev, after.st_ino) != created_identity:
+                    return review_blocked(
+                        "private intake destination changed during write"
+                    )
+                if not stat_module.S_ISREG(after.st_mode):
+                    return review_blocked(
+                        "private intake destination is not a regular file"
+                    )
+                if stat_module.S_IMODE(after.st_mode) & 0o077:
+                    return review_blocked(
+                        "private intake destination is not private"
+                    )
+            except OSError:
+                return review_blocked("private intake write failed")
+        finally:
+            os.close(target_fd)
+        git_error = git_state_error()
+        if git_error:
+            return review_blocked(git_error)
+        ok, verify_reason = _verify_private_intake_copy(
+            worktree,
+            parent_fd,
+            staging_parts,
+            identities,
+            created_name,
+            digest,
+            size,
+            max_bytes,
+            created_identity,
+        )
+        if not ok:
+            return review_blocked(verify_reason)
+        return StagingResult(
+            "staged", input_id, digest, size, None, staged_rel, ""
+        )
+    finally:
+        os.close(parent_fd)
 
 def _entry_present(parent_fd: int, name: str) -> bool:
     """Report whether one private directory entry exists, without following it."""
