@@ -52,6 +52,13 @@
 
 ## Execution and handoff
 
+- 2026-12-19: The committed snapshot at `744875a` passed 1,177 offline tests
+  and Ruff in a disposable checkout with a synthetic Git baseline. A source
+  review corrected installer guidance and documented that the PEX builder reads
+  lock files from the current checkout, not the selected source ref. Packaging
+  tests cover that distinction; the exact-wheel artifact and notice audit
+  remains open. The source review is not a complete private-data scan or an
+  independent provenance audit.
 - 2026-12-19: The committed snapshot at `1766686` passed 1,163 offline tests,
   Ruff, wheel lifecycle and strict OpenSpec
   validation in a disposable checkout with a synthetic Git baseline. This does
