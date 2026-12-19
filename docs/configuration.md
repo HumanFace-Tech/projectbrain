@@ -1,6 +1,6 @@
 # Configuration
 
-Project Brain configuration controls the Python CLI's curation invocation and knowledge path. It does not own native OpenCode or Hermes configuration.
+Project Brain configuration controls the Python CLI's curation invocation and knowledge path. It does not own native OpenCode, Hermes, or Claude Code configuration. Claude Code can be selected for native use, but CLI-launched Claude Code curation is unavailable.
 
 ## Project configuration file
 
@@ -180,9 +180,9 @@ Running `pb` with no arguments opens the inline action menu only when stdin and 
 
 ## Native harness settings
 
-The OpenCode `/curate` command and Hermes `/project-brain` skill use the active harness model. They do not read `.projectbrain.toml` model/provider choices. Select the active model in the native harness and review its endpoint before native curation.
+The OpenCode `/curate` command, Hermes `/project-brain` skill, and Claude Code `/curate` skill use the active harness model. They do not read `.projectbrain.toml` model/provider choices. Select the active model in the native harness and review its endpoint before native curation.
 
-Project Brain installation does not modify OpenCode permissions or Hermes tool permissions. Those are inherited from the harness runtime. Configure any approval policy, sandbox, filesystem boundary, network policy, or provider connection using the harness and operating environment's supported configuration. Restart OpenCode after installation to load its copied command, skill, and agent assets.
+Project Brain installation does not modify OpenCode, Hermes, or Claude Code permissions. Native invocations inherit permissions from their harness runtime. Configure any approval policy, sandbox, filesystem boundary, network policy, or provider connection using the harness and operating environment's supported configuration. Prompts and harness permissions are not a sandbox; native Claude Code `/curate` does not run the CLI guard, lock, manifest, or post-run checks. Restart the harness as needed to load installed assets.
 
 ## Model provenance by route
 
@@ -218,11 +218,12 @@ Worker admission, opt-in, budgets, and the version handling of a future route ar
 
 ## Installation locations and snapshots
 
-`pb install` detects the two harness executables and default profile locations. The interactive menu can install one or both targets per run; the `--harness` CLI option selects a single target:
+`pb install` detects the OpenCode, Hermes, and Claude Code executables and their default profile locations. The interactive menu can install one or more targets per run; the `--harness` CLI option selects a single target:
 
 - OpenCode: `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`; `OPENCODE_CONFIG_DIR` overrides this location.
 - Hermes: `~/.hermes`; `HERMES_HOME` overrides this location.
+- Claude Code: `~/.claude`; `CLAUDE_CONFIG_DIR` overrides this location and must be an absolute path.
 
-When `--home DIR` is set, the installer uses `DIR/.config/opencode` or `DIR/.hermes`, ignoring the profile environment overrides. Use this only with a disposable test directory unless you intentionally want a custom home layout.
+When `--home DIR` is set, the installer uses `DIR/.config/opencode`, `DIR/.hermes`, or `DIR/.claude`, ignoring the profile environment overrides. Use this only with a disposable test directory unless you intentionally want a custom home layout.
 
 Installed files are copies, not links to the source checkout. Identical files are no-ops. If a destination already exists with different contents, install refuses to overwrite it. There is no automatic asset updater, merge, or uninstall command. Compare and back up files before doing a manual update or rollback; never remove customized files without review.

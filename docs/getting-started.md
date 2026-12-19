@@ -4,7 +4,7 @@ This guide takes a project from clone to a reviewed first knowledge synthesis. I
 
 ## Requirements
 
-Use Python 3.11 or later and Git. Installing Project Brain installs Questionary 2.1.1 for its inline terminal prompts. OpenCode or Hermes is required only for harness integration and model-backed curation.
+Use Python 3.11 or later and Git. Installing Project Brain installs Questionary 2.1.1 for its inline terminal prompts. OpenCode, Hermes, or Claude Code is needed only for a native harness integration; CLI-launched curation supports OpenCode and Hermes, not Claude Code.
 
 ## Install and open the menu
 

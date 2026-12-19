@@ -17,10 +17,12 @@ Project Brain CLI
   curation.py                 prompt, input selection, harness subprocess, lock, lint
   safepath.py / errors.py      Git root and path safety
 
-Selected harness (OpenCode or Hermes)
+Selected harness (OpenCode, Hermes, or Claude Code)
   active native runtime, permissions, credentials, provider, endpoint
   shared Project Brain skill + harness-specific invocation
 ```
+
+Claude Code is a supported native integration and can be selected in project or user-level CLI configuration. That selection does not enable CLI dispatch: `pb curate` refuses Claude Code because endpoint and model enforcement are unverified. CLI-launched curation supports OpenCode and Hermes.
 
 ## Inline terminal interface
 
@@ -56,7 +58,7 @@ Deterministic code owns path checks, bounded file discovery, config validation, 
 
 The shared skill owns the curation method. It directs the active harness to search before creating, cite evidence, preserve human edits, separate intent from implementation, report uncertainty, and edit only the configured knowledge directory. That instruction is not a filesystem sandbox. Runtime permissions come from the selected harness and operator environment.
 
-CLI curation settings are resolved from explicit CLI flags, project settings, then the harness default. Native slash commands and skills use the active harness model and ignore CLI model/provider settings. The toolkit never installs or configures model credentials.
+CLI curation settings are resolved from explicit CLI flags, project settings, then the harness default. Native OpenCode, Hermes, and Claude Code commands or skills use the active harness model and ignore CLI model/provider settings. Claude Code is native-only in this release; `pb curate` does not dispatch to it. The toolkit never installs or configures model credentials.
 
 ## Installation model
 

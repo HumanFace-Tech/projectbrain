@@ -26,6 +26,14 @@
 
 ## Execution and handoff
 
+- Exact committed snapshot `3e128d3` (tree `dcf14665dcc31a82215a37772cc87ac83c75dc53`)
+  passed 1,723 offline tests with 7 skips, Ruff, both strict change validations,
+  diff checks and offline wheel lifecycle. Six skipped permission tests passed
+  separately as a non-root user; the offline README install test remained
+  skipped because the local wheelhouse lacked `wheel`. This is not a gate for
+  later documentation changes or the final release snapshot; 4.1 remains open.
+  Actual Claude model/destination binding, guarded execution and real-runtime
+  enforcement remain unverified; dispatch is unavailable.
 - Offline policy refusals and the consent/permissions review were rerun with
   136 affected tests. The review found and fixed rejection of project paths
   containing spaces and unsafe fallback when required filesystem capabilities

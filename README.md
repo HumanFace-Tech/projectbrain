@@ -1,6 +1,6 @@
 # Project Brain
 
-Project Brain creates a small, Git-owned Markdown knowledge base for a software project, including writing-only projects and empty Git repositories, and provides shared instructions for maintaining it with OpenCode or Hermes. Existing documentation, ADRs, OpenSpec, and Spec Kit stay where they are and remain authoritative.
+Project Brain creates a small, Git-owned Markdown knowledge base for a software project, including writing-only projects and empty Git repositories, and provides shared instructions for maintaining it with OpenCode, Hermes, or Claude Code. Existing documentation, ADRs, OpenSpec, and Spec Kit stay where they are and remain authoritative.
 
 The CLI initializes the knowledge directory, records explicitly approved summaries, checks a documented subset of Markdown, and can ask the selected harness to curate project evidence. It does not manage provider credentials, modify native harness settings, commit or push changes, or synchronize repositories.
 
@@ -14,7 +14,7 @@ The CLI initializes the knowledge directory, records explicitly approved summari
 
 - Python 3.11 or later
 - Git
-- OpenCode or Hermes only if you want to install a harness integration or run curation
+- OpenCode, Hermes, or Claude Code if you want to install a native harness integration. CLI-launched curation supports only OpenCode and Hermes; Claude Code CLI dispatch is unavailable.
 
 Installing the package also installs Questionary 2.1.1, which provides the inline terminal prompts.
 
@@ -51,9 +51,9 @@ In a terminal, `pb install` opens a checkbox list with one status row per harnes
 pb install
 ```
 
-The installer reports one checkbox row per harness. `✅` marks an installation already up to date; `📦` marks a ready install with `(N files)`; `⚠️` marks `N files differ from this version`; and `⬜` means not found (manual install). A profile that cannot be inspected also gets a warning row. A fresh plan shows one grouped line per destination directory (`skills/project-brain/`, `commands/`, and `agents/`) instead of listing every file, then asks for confirmation with No as the default. An up-to-date selection prints a one-line no-op message, asks no confirmation, and writes nothing. Differing files are listed and refused without writes to that harness; other selected harnesses can still install. The installer copies the shared skill to each selected profile; OpenCode also gets `/curate`, the `project-brain` primary agent, and the `project-brain-curator` subagent. It never edits either harness's native configuration, providers, or permissions.
+The installer reports one checkbox row per harness. `✅` marks an installation already up to date; `📦` marks a ready install with `(N files)`; `⚠️` marks `N files differ from this version`; and `⬜` means not found (manual install). A profile that cannot be inspected also gets a warning row. A fresh plan shows one grouped line per destination directory (`skills/project-brain/`, `commands/`, and `agents/`) instead of listing every file, then asks for confirmation with No as the default. An up-to-date selection prints a one-line no-op message, asks no confirmation, and writes nothing. Differing files are listed and refused without writes to that harness; other selected harnesses can still install. The installer copies the shared skill to each selected profile; OpenCode also gets `/curate`, the `project-brain` primary agent, and the `project-brain-curator` subagent, while Claude Code gets its native `/curate` skill and curator agent. It never edits native harness configuration, providers, or permissions.
 
-Use `--harness opencode` or `--harness hermes` for non-interactive selection. Preview without writing:
+Use `--harness opencode`, `--harness hermes`, or `--harness claude` for non-interactive selection. Preview without writing:
 
 ```sh
 pb install --harness opencode --dry-run
@@ -96,7 +96,7 @@ pb curate initial --run
 
 The CLI asks for confirmation. `--yes` skips that prompt and is intended only when you have reviewed the command and deliberately want unattended execution. Curation edits are limited by instructions to the configured knowledge directory, but prompts are not a security sandbox. Use a disposable worktree or container when hard isolation matters.
 
-For native harness use, restart OpenCode after installation and invoke `/curate initial`. Hermes loads the shared skill as `/project-brain initial`. Native slash-command and skill invocation use the active harness model, not `.projectbrain.toml` model settings.
+For native harness use, restart OpenCode after installation and invoke `/curate initial`. Hermes loads the shared skill as `/project-brain initial`; Claude Code provides `/curate`. These native routes use the active harness model and permissions, not `.projectbrain.toml` model settings. Claude Code is available only through native invocation: `pb curate` refuses Claude Code dispatch because endpoint and model enforcement are unverified.
 
 ## Typical commands
 
@@ -141,8 +141,7 @@ candidates for manual review. The Linux no-`pip` PEX build workflow is
 implemented. Its target and limits, including unverified release-artifact
 checks, are documented in [packaging](docs/packaging.md).
 
-Open: model-assisted discovery, raw inbox ingestion, and background curation.
-Cron remains deferred. Model-assisted discovery first needs
+Model-assisted raw inbox ingestion remains unavailable. `pb journal stage --approve-local` copies one explicitly approved raw input into private local staging and journals it; this does not authorize model access. The CLI curation guard refuses model runs while raw or blocked inbox inputs or private storage are present; native harness invocation bypasses that guard. Model-assisted discovery and background curation are also open. Cron remains deferred. Model-assisted discovery first needs
 an enforced read boundary; Nikro's approval is needed before any live acceptance
 test. No real profile or project is needed to try the deterministic workflow.
 
