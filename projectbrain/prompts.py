@@ -40,6 +40,7 @@ from .installer import (
 )
 from .knowledge_status import status_report
 from .model_catalog import ModelCatalog, advertised_models
+from .onboarding import guidance_lines
 from .repository import (
     CONFIG_NAME,
     Config,
@@ -188,6 +189,13 @@ def install(home: Path | None = None) -> int:
         preflight_install(plan)
     created = sum(len(apply_install(plan)) for plan in plans)
     print(f"Installed {created} files. Native provider/permission settings remain harness-managed.")
+    if any(plan.harness == HARNESS_CLAUDE for plan in plans):
+        print("Next: pb init. Native Claude Code: /curate. "
+              "Claude Code CLI curation is unavailable; pb configure may select it, "
+              "but no harness will be launched.")
+        print("Select your model in Claude Code before native curation.")
+    for line in guidance_lines():
+        print(literal(line))
     return int(refused)
 
 
@@ -515,6 +523,8 @@ def init(root: Path) -> int:
     if confirm("Initialize this project?"):
         created = initialize(root, config)
         print(f"Initialized/adopted {literal(config.knowledge_path)}; created {len(created)} files.")
+        for line in guidance_lines():
+            print(literal(line))
     else:
         print("Cancelled.")
     return 0

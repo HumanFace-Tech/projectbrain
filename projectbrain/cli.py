@@ -54,6 +54,7 @@ from .installer import (
     summarize_install,
 )
 from .knowledge_status import status_report
+from .onboarding import guidance_lines
 from .repository import (
     SELECTION_HARNESSES,
     capture,
@@ -241,6 +242,8 @@ def install_command(args: argparse.Namespace) -> int:
                   "Claude Code CLI curation is unavailable; pb configure may select it, "
                   "but no harness will be launched.")
             print("Select your model in Claude Code before native curation.")
+        for line in guidance_lines():
+            print(literal_text(line))
         return 0
     state = summarize_install(plan)
     for line in install_preview(plan, state):
@@ -265,6 +268,8 @@ def install_command(args: argparse.Namespace) -> int:
     else:
         print("Next: pb init; pb configure --harness " + harness + "; pb curate initial (preview).")
         print("OpenCode: /curate. Hermes: /project-brain. Select your model before pb curate initial --run.")
+    for line in guidance_lines():
+        print(literal_text(line))
     return 0
 
 
@@ -509,6 +514,8 @@ def execute(args: argparse.Namespace) -> int:
         else:
             print("Next: pb configure --harness opencode --model provider/model; pb curate initial (preview).")
         print(selection_line(selection))
+        for line in guidance_lines():
+            print(literal_text(line))
     elif args.command == "configure":
         save_config(root, config)
         print(literal_text(config_text(config)), end="")

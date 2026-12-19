@@ -75,6 +75,22 @@ OpenCode defaults to `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`; `OPENC
 
 Restart OpenCode after installing the skill, command, and curator agent so the runtime reloads them. Hermes discovers skills from its profile, so restart an existing process if it does not show the new skill.
 
+After `pb init` succeeds, or after `pb install` succeeds and writes files, the CLI prints optional guidance you can copy into project or global agent instructions. An up-to-date or dry-run install does not print it. Project Brain does not read or modify instruction files such as `AGENTS.md` or `CLAUDE.md`, and does not follow their symlinks. Copy the text only if it fits your workflow:
+
+```text
+- Receipts (only with this project's documented operator opt-in): write
+  scoped, non-sensitive receipts with `pb capture` from the current task;
+  ask before sensitive, uncertain, or out-of-scope content. Receipt opt-in
+  is not curation or worker opt-in;
+  capture alone neither dispatches nor authorizes curation.
+- Worker: automatic worker dispatch is unavailable in this release.
+  Manual fallback for supported CLI harnesses: preview `pb curate inbox`
+  (global `--root`: `pb --root . curate inbox`); a run needs separate
+  approval and `--run`.
+```
+
+Receipt capture requires documented operator opt-in for this project and should stay scoped to the current task. `pb capture` records an approved summary as a pending inbox item; it does not start curation. Automatic worker dispatch is unavailable. For supported CLI harnesses, `pb curate inbox` previews pending items; `pb curate inbox --run` requests separate confirmation before running. In non-interactive use, `--yes` supplies that confirmation and should only be used after reviewing the plan.
+
 ## Initialize knowledge
 
 With the package installed, from the target repository:
