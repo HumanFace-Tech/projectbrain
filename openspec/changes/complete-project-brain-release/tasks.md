@@ -52,6 +52,10 @@
 
 ## Execution and handoff
 
+- 2026-12-19: The worker admission evaluator is a pure, offline preparation
+  primitive only. It does not authorize or perform dispatch. Task 6.3 remains
+  open: shared locking, durable quiet/cooldown state, immutable snapshots,
+  cancellation and worker integration are not implemented or verified.
 - 2026-12-18: Task 3.5's journal and archive changes passed independent review
   and a staged-snapshot offline gate (506 tests, Ruff, wheel lifecycle, and
   strict OpenSpec validation). The conservative CLI guard still prevents mixed-inbox model
