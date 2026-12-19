@@ -52,7 +52,7 @@ Use `python -m projectbrain <command> --help` for command-specific options. Nati
 
 ## Install a harness integration
 
-The installer checks for the `opencode` and `hermes` executables and profile directories. In a terminal, select one or more harness rows. A fresh install preview shows one line per destination directory, such as `skills/project-brain/`, `commands/`, or `agents/`, with the destination path and file count. It does not print every file. After the preview, the installer asks for confirmation with No as the default.
+The installer checks for the `opencode`, `hermes`, and `claude` executables and profile directories. In a terminal, select one or more harness rows. A fresh install preview shows one line per destination directory, such as `skills/project-brain/`, `commands/`, or `agents/`, with the destination path and file count. It does not print every file. After the preview, the installer asks for confirmation with No as the default. See [Claude Code installation](integrations.md#claude-code-install-and-migration).
 
 An up-to-date selection prints `✅ <harness> is already installed and up to date — nothing to do.` It asks no confirmation and writes nothing. The explicit command `pb install --harness X` has the same no-op behavior, exits 0, and does not require `--yes` when the target is up to date. When files differ from the packaged version, the installer lists those files and refuses to write to that harness. In an interactive multi-harness install, other selected harnesses can still install. `--dry-run` previews grouped status without writing.
 

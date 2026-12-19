@@ -51,13 +51,18 @@ Target host:
 
 | Input | Where |
 | --- | --- |
-| Source tree | The Git ref given to `--ref` (default `HEAD`), exported with `git archive`, so uncommitted files are not part of the artifact. |
-| Build tools | [`tools/build-requirements.lock`](../tools/build-requirements.lock): PEX, `build`, `setuptools`, `wheel`, and their build-time dependencies, each pinned to a version and a wheel hash. |
-| Runtime dependencies | [`tools/runtime-requirements.lock`](../tools/runtime-requirements.lock): the versions embedded in the artifact, each pinned to a version and a wheel hash. |
+| Source tree | The Git ref given to `--ref` (default `HEAD`), exported with `git archive`, so uncommitted source files are not part of the artifact. |
+| Build tools | [`tools/build-requirements.lock`](../tools/build-requirements.lock) in the current checkout running `tools/build_pex.py`, not the selected ref. It pins PEX, `build`, `setuptools`, `wheel`, and their build-time dependencies by version and wheel hash. |
+| Runtime dependencies | [`tools/runtime-requirements.lock`](../tools/runtime-requirements.lock) in the current checkout running `tools/build_pex.py`, not the selected ref. It pins the embedded versions by version and wheel hash. |
 | Timestamps | `SOURCE_DATE_EPOCH` is the commit timestamp of the exported ref. |
 
 The lock files carry `--hash=sha256:` values, so a wheel that does not match the
 recorded hash fails the build instead of being installed.
+
+The source ref alone does not pin the dependency selection. Building the same
+ref from checkouts with different lock-file contents can use different pinned
+inputs; review and retain the current checkout's lock files with the build
+records.
 
 `git archive` selects committed files; it does not audit the source tree for
 private data or review dependency licenses. Review the resolved commit, bundled
@@ -104,7 +109,7 @@ Other options:
 
 | Option | Effect |
 | --- | --- |
-| `--ref <ref>` | Build another commit or tag. The manifest records the resolved commit. |
+| `--ref <ref>` | Select the source commit or tag to export. The manifest records the resolved commit; this does not select lock files from that ref. Locks are read from the current checkout, including uncommitted lock-file changes. |
 | `--wheelhouse <dir>` | Reuse or populate a specific wheelhouse directory. |
 | `--offline` | Build without network. The wheelhouse must already contain every pinned wheel; the script verifies the hashes and fails when one is missing. |
 

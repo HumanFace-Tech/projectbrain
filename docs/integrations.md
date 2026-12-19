@@ -4,7 +4,7 @@ Project Brain distributes one shared skill and thin harness adapters. The shared
 
 ## Installer behavior
 
-In a terminal, `pb install` detects whether `opencode` and `hermes` executables are on `PATH`, reports the expected profile directory and whether it exists, and offers the detected destinations in an inline checkbox list. Use arrow keys to move, Space to toggle, and Enter to continue. Select one or more harnesses, review the complete file plans, then confirm; the final confirmation defaults to No. Use `--dry-run` to preview and `--home` with a disposable fake home for tests. For automation, `--harness` selects one target per invocation.
+In a terminal, `pb install` checks whether the `opencode`, `hermes`, and `claude` executables are on `PATH`, reports each expected profile directory and whether it exists, and offers the destinations in an inline checkbox list. Use arrow keys to move, Space to toggle, and Enter to continue. Select one or more harnesses, review the complete file plans, then confirm; the final confirmation defaults to No. Use `--dry-run` to preview and `--home` with a disposable fake home for tests. For automation, `--harness` selects one target per invocation. See [Claude Code installation](#claude-code-install-and-migration).
 
 The installer copies the skill directory, including templates and references. For OpenCode it also copies the `/curate` command, the `project-brain` primary agent, and the `project-brain-curator` subagent. It does not edit native configuration or permissions. Files are installation snapshots. Existing identical files are left alone; files with differing contents cause the installer to stop rather than overwrite. There is no automatic upgrade or rollback operation.
 
