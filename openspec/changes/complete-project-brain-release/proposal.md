@@ -9,7 +9,7 @@ Project Brain already has a working terminal wizard, shared curator defaults, a 
 - Finish documentation-first discovery with manual review as the always-available path. Offer model exploration only behind a verified, read-scoped boundary.
 - Add lightweight receipts, private raw drops, sanitized source catalogs, and recoverable acknowledgment and archiving.
 - Report inbox health, previous runs, knowledge counts, and evidence-based duration estimates without calling a model.
-- Separate the interactive Project Brain agent from the curator worker. Keep explicit CLI curation; enable background dispatch only on a verified route with separate operator opt-in.
+- Keep `pb curate inbox` as the supported manual curation route. New receipts record host capture timestamps, and `pb capture` shares the curation lock to prevent concurrent manual curation. Automatic worker admission and dispatch are outside v1.
 - Complete SSH onboarding, copyable agent guidance, migration checks, and a tested Linux no-pip delivery path. Prepare release evidence without publishing.
 - Defer cron, scheduling, synchronization, and automatic Git publication.
 
@@ -20,7 +20,7 @@ Project Brain already has a working terminal wizard, shared curator defaults, a 
 - `source-discovery`: Bounded documentation candidates and optional isolated model assessment.
 - `inbox-curation`: Receipt capture, private raw ingestion, evidence-linked curation, and recoverable retention.
 - `knowledge-status`: Local reporting on knowledge, inbox, and curation runs.
-- `curator-execution`: Explicit curation, separated agent roles, and gated worker dispatch.
+- `curator-execution`: Explicit manual curation, receipt timestamps, and shared locking between capture and curation. Worker admission and dispatch remain future work.
 - `terminal-onboarding`: SSH setup, model selection, instruction snippets, and no-pip delivery.
 
 ### Modified Capabilities

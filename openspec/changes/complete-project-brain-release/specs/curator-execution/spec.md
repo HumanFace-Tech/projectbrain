@@ -2,12 +2,12 @@
 
 ## Purpose
 
-Separate interactive knowledge work from reconciliation while keeping model selection, permissions, and unattended execution under operator control.
+Keep manual curation, model selection, and permissions under operator control. Automatic worker execution is outside v1.
 
 ## ADDED Requirements
 
-### Requirement: Explicit curation and distinct roles
-Project Brain SHALL retain CLI preview and explicit execution, and separate its interactive OpenCode knowledge and capture agent from the curator worker. Hermes SHALL retain native skill invocation.
+### Requirement: Manual curation remains supported
+Project Brain SHALL retain `pb curate inbox` as the explicit manual curation route. This v1 change SHALL NOT require or perform automatic worker admission or dispatch. Hermes SHALL retain native skill invocation.
 
 #### Scenario: An operator previews a run
 - **WHEN** a CLI curation command is invoked without explicit execution
@@ -21,17 +21,17 @@ Project Brain SHALL retain CLI preview and explicit execution, and separate its 
 - **WHEN** a route inherits the native active model rather than pinning the configured curator model
 - **THEN** the execution report describes that inheritance and does not claim model parity
 
-### Requirement: Bounded opt-in worker
-The worker SHALL dispatch only through a verified asynchronous route, with separate opt-in, a per-project single-flight lock, and bounded admission. Unsupported environments SHALL use the explicit manual fallback.
+### Requirement: Timestamp new receipts and serialize capture with curation
+New receipts SHALL record the host capture timestamp. `pb capture` and `pb curate inbox` SHALL use the shared curation lock so they cannot mutate curation state concurrently. Existing v1 receipt UUIDs and files SHALL remain usable without timestamp migration or backfill.
 
-#### Scenario: Admission blocked
-- **WHEN** the worker lacks opt-in, a verified route, sufficient valid receipts, available budget, or the project lock
-- **THEN** nothing is launched and pending work remains available to `pb curate inbox`
+#### Scenario: Capture a new receipt
+- **WHEN** `pb capture` writes a receipt
+- **THEN** the new receipt includes the host capture timestamp and retains its generated UUID
 
-#### Scenario: Admitted run
-- **WHEN** an opted-in project meets its threshold and safety conditions
-- **THEN** the worker snapshots eligible receipts within its budgets, exposes running and failure states, and leaves later receipts pending for a subsequent run
+#### Scenario: Capture overlaps manual curation
+- **WHEN** `pb capture` starts while `pb curate inbox` holds the shared curation lock
+- **THEN** capture does not mutate curation state concurrently with that manual curation
 
-#### Scenario: Failure or cancellation
-- **WHEN** an active run fails, is cancelled, or exceeds its deadline
-- **THEN** unresolved inputs remain intact; no recursive launch, detached shell job, timer, or automatic Git operation is created
+#### Scenario: Read a legacy receipt
+- **WHEN** manual curation encounters an existing v1 receipt without a capture timestamp
+- **THEN** the receipt remains usable with its original UUID and file, without migration or backfill

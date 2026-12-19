@@ -39,9 +39,9 @@
 
 - [x] 6.1 Separate the OpenCode primary Project Brain agent from the worker while preserving manual CLI and Hermes native skill use. Prove upgrade preview, conflict refusal, cancellation, and rollback with fake homes (PB-020; depends on 5.1). Evidence: 162 staged-snapshot tests and wheel lifecycle; backups support operator-controlled restoration, not automatic rollback. OpenCode v2.5.1 isolated discovery verified parsing only, not invocation or model behavior.
 - [x] 6.2 Verify route capability and model provenance; test native inheritance versus an explicitly pinned CLI/worker model, then enable only a verified route and report manual fallback on unsupported versions (PB-002/PB-022). Evidence: 94 staged-snapshot tests; no worker adapter or version gate exists, so no worker route is enabled. Native inheritance is documented, not proof of actual model identity or parity.
-- [ ] 6.3 Implement and test opt-in admission, threshold, budgets, quiet period, cooldown, shared lock, cancellation, immutable snapshots, and pending/manual fallback. Verify no child dispatch for empty, disabled, busy, unsupported or over-budget cases (PB-028; depends on 3.5, 4.1 and 6.2).
-- [ ] 6.4 Wire the opted-in agent workflow to a separate admission check after receipt capture. Verify capture remains inexpensive, no recursive launch is possible, and bundled commands, skills and snippets match actual route capability (PB-021; depends on 5.2 and 6.3).
-- [ ] 6.5 Close the feature with one `@code-critique` review of agent migrations, permissions, model binding, contention and failure handling; rerun affected tests after fixes.
+- [ ] 6.3 Implement and test the v1 manual-capture boundary: new receipts record host capture timestamps, `pb capture` and `pb curate inbox` share a curation lock, and existing v1 UUIDs/files remain usable without migration or timestamp backfill. Keep `pb curate inbox` available for manual curation. No admission threshold, budgets, quiet period, cooldown, worker dispatch, worker snapshots, or worker cancellation is part of this task.
+- [ ] 6.4 Deferred beyond v1: wire an opted-in agent workflow to a separate admission check after receipt capture. This remains future work; no post-capture admission workflow or automatic dispatch is claimed as implemented.
+- [ ] 6.5 Deferred beyond v1: review and verify agent migrations, worker permissions and model binding, worker contention, and worker failure handling. This review is not a v1 completion gate because worker admission and dispatch are out of scope.
 
 ## 7. Release candidate integration
 
@@ -49,9 +49,17 @@
 - [x] 7.2 Verify approval, budget, cancellation, privacy and report states in the live-evaluation protocol using fakes. Evidence: `tests/test_curator_e2e.py` (33 pass, including cancellation cleanup); live semantic acceptance not run.
 - [x] 7.3 Exercise install and upgrade from the current baseline across v1 configs, legacy inbox data, existing knowledge and conflicting installed assets; test rollback and use README commands verbatim in a disposable environment (PB-025). Evidence: `tests/test_upgrade_lifecycle.py` (11 pass); backup/restore is simulated, not a product rollback. The clone placeholder and interactive `pb` menu were not run; the fixed fake-home path was substituted. Offline install reused installed dependencies rather than testing their acquisition.
 - [ ] 7.4 Verify release docs and artifacts against tested behavior: support matrix, no-pip limits, usable setup, privacy/retention, migration, known gaps, license and bundled assets, and no private data in release inputs. Run end-to-end gates and record commands, results, review verdicts, and what remains unverified (PB-026–027).
+- [x] 7.5 Keep the private operational blocker log untracked by adding `/BLOCKERS.md` to `.gitignore`; verify the existing file is ignored and not tracked. Evidence: `git check-ignore` succeeds and `git ls-files` confirms it is untracked.
 
 ## Execution and handoff
 
+- 2026-12-19: The owner decision supersedes the earlier worker decision recorded
+  at `79f984`. V1 supports manual `pb curate inbox`; task 6.3 still needs host
+  capture timestamps on new receipts and a shared `pb capture` curation lock.
+  Existing v1 receipt UUIDs and files remain unchanged and usable. The worker
+  admission direction recorded at `87f25a` is deferred beyond v1. No admission
+  thresholds, budgets, quiet period, cooldown, or worker dispatch are v1
+  deliverables. Tasks 6.4 and 6.5 remain unchecked and deferred.
 - 2026-12-19: The committed snapshot at `02ccdc3` passed 1,715 offline tests
   with 18 skips, Ruff, both strict change validations, and wheel lifecycle
   using an offline wheelhouse in a disposable checkout with an identical tree
@@ -73,14 +81,14 @@
   not verify the deferred prototypes or the locked-wheel artifact audit.
   `PB_REQUIRE_SANDBOX=1` was set but is not referenced by tracked code and does
   not establish that sandbox checks were required.
-- 2026-12-19: The worker admission evaluator, sealed snapshot helpers, and
+- Historical handoff, superseded by the owner decision recorded above:
+  the worker admission evaluator, sealed snapshot helpers, and
   durable cooldown reservation are offline preparation primitives only.
   Reservation uses the CLI lock during its transaction, not for a worker run,
   and does not authorize dispatch. An offline batch helper seals explicitly
   approved receipt versions under that lock; it is not an atomic repository
-  snapshot or a worker route. Task 6.3 remains open: quiet-period authority,
-  a run-length shared lock, worker-integrated snapshots, cancellation and
-  worker execution are not implemented or verified.
+  snapshot or a worker route. Those worker deliverables remain out of v1;
+  task 6.3 now tracks only the manual capture timestamp and shared-lock scope.
 - 2026-12-18: Task 3.5's journal and archive changes passed independent review
   and a staged-snapshot offline gate (506 tests, Ruff, wheel lifecycle, and
   strict OpenSpec validation). The conservative CLI guard still prevents mixed-inbox model

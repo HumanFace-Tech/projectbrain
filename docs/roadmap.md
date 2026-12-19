@@ -7,7 +7,14 @@ This page separates current behavior from possible future work. It is not a prom
 - Python 3.11+ CLI with `install`, `init`, `configure`, `discover`, `status`, `capture`, `lint`, and `curate` commands.
 - Versioned shared skill and adapters for OpenCode, Hermes, and Claude Code.
 - Explicit preview/consent, safe file creation, bounded discovery, lock-based single-project curation, and post-run deterministic lint.
+- Manual `pb curate inbox` for pending captures. Capture currently writes a pending receipt without a host capture timestamp and does not take the curation lock.
 - Test coverage using temporary Git repositories, fake homes/executables, and a wheel lifecycle.
+
+## V1 curation scope
+
+The planned v1 capture boundary adds host timestamps to new receipts and makes `pb capture` share the curation lock with `pb curate inbox`. These changes are planned, not implemented. Existing receipts will remain usable without timestamp migration or backfill.
+
+Automatic admission and worker dispatch are outside v1. Admission thresholds, budgets, quiet periods, and cooldowns remain deferred beyond v1. Use manual `pb curate inbox` to review and run curation.
 
 An operator performed a local OpenCode install and a noninteractive CLI agent query, documented in the [local demo record](local-demo.md). The query cited sources and made no edits. Native headless `/curate inbox` was attempted but blocked by a host approval prompt. End-to-end curation, semantic accuracy, and Hermes live behavior have not been accepted. Automated installer tests use fake homes and executables; they remain separate evidence from the local demo. Neither test suite nor a successful process exit proves semantic quality or general harness permission behavior.
 

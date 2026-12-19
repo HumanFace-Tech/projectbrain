@@ -141,6 +141,10 @@ candidates for manual review. The Linux no-`pip` PEX build workflow is
 implemented. Its target and limits, including unverified release-artifact
 checks, are documented in [packaging](docs/packaging.md).
 
+V1 keeps inbox curation manual. `pb curate inbox` previews pending receipts, and a run requires explicit execution and consent. Automatic admission and worker dispatch are not part of v1.
+
+The planned v1 capture boundary adds host timestamps to new receipts and makes `pb capture` share the curation lock with `pb curate inbox`. These changes are not implemented yet. Admission thresholds, budgets, quiet periods, and cooldowns remain deferred beyond v1.
+
 Model-assisted raw inbox ingestion remains unavailable. `pb journal stage --approve-local` copies one explicitly approved raw input into private local staging and journals it; this does not authorize model access. The CLI curation guard refuses model runs while raw or blocked inbox inputs or private storage are present; native harness invocation bypasses that guard. Model-assisted discovery and background curation are also open. Cron remains deferred. Model-assisted discovery first needs
 an enforced read boundary; Nikro's approval is needed before any live acceptance
 test. No real profile or project is needed to try the deterministic workflow.

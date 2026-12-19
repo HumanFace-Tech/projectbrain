@@ -58,16 +58,14 @@ output, a prompt, or structural lint as a security or semantic guarantee.
    qualifying durations and show an explicit unknown when history is sparse.
    Do not treat a directory count as a semantic concept count or a lock file
    alone as proof of liveness.
-5. **Keep the manual execution route and gate worker admission.** Native
-   interactive query/capture and a distinct worker must not be conflated.
-   Reuse the current CLI consent and lock behavior and add admission only under
-   the separately opted-in policy in the lifecycle contract: start at five
-   valid pending receipts, 30 seconds of quiet, five minutes of cooldown, 20
-   inputs, 128 KiB, an estimated 32,000 input tokens, and a ten-minute deadline.
-   These are tunable limits, not timers or provider billing estimates. Do not
-   assume a native subagent identity works in a one-shot launch. Verify model
-   binding, cancellation and permission behavior per route; keep fallback when
-   unsupported. Existing configuration precedence and schema remain in force.
+5. **Keep v1 manual.** `pb curate inbox` remains the supported curation route.
+   New receipts record the host capture timestamp. `pb capture` uses the shared
+   curation lock so capture cannot overlap manual curation. Preserve existing
+   v1 receipt UUIDs and files without requiring or backfilling timestamps.
+   Automatic admission and worker dispatch are outside v1. The thresholds,
+   budgets, quiet period, cooldown, and worker lifecycle in the
+   [lifecycle contract](../../../docs/next-revision-contracts.md) remain future
+   design inputs, not v1 requirements.
 6. **Ship a narrow distribution we can reproduce.** Use the validated
    [packaging prototype](../../../docs/research.md#no-pip-packaging-prototype-pb-004)
    as the starting point. Pin build inputs and verify checksums, offline runtime,
@@ -87,8 +85,9 @@ output, a prompt, or structural lint as a security or semantic guarantee.
   lower permissions or silently substitute a less isolated runner.
 - **Privacy failure or stale digest** → block that input; never send, move,
   delete, or acknowledge it. Ignore rules are not an access boundary.
-- **Concurrent or interrupted runs** → single-flight admission, atomic journal,
-  exact digest validation, and no inferred acknowledgment.
+- **Concurrent capture or curation** → the shared curation lock serializes the
+  manual operations; the journal and exact digest validation prevent inferred
+  acknowledgment.
 - **Coverage or estimates are mistaken for guarantees** → show limits and
   unknown states. Record the support matrix and evidence in release docs.
 

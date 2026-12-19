@@ -1,0 +1,18 @@
+# Tasks
+
+## 1. Sensitivity and private intake
+
+- [ ] 1.1 Implement fail-closed sensitivity handling for the specified categories, name-plus-evaluation and uncertainty; verify synthetic sensitive and uncertain cases remain held and never auto-file.
+- [ ] 1.2 Verify staging and retention require ignored, untracked private storage, preserve source data and fail closed on unsafe paths; document the private boundary and test synthetic failures.
+
+## 2. Reviewed publication
+
+- [ ] 2.1 Implement a private generic rewrite proposal and explicit approval binding exact wording, source version, destination and destination state; test rejection, tampering and stale approval without model calls.
+- [ ] 2.2 Implement non-overwriting private archival and recoverable publication with content-free records; test interrupted operations and ensure raw data is never deleted.
+
+## 3. Shelf safeguards and review
+
+- [ ] 3.1 Add bounded name-plus-evaluation and private-archive overlap lint, fail closed for incomplete comparison, and test synthetic disclosures without echoing content.
+- [ ] 3.2 Document human review, native harness and isolation limits; verify examples and affected asset contracts.
+- [ ] 3.3 Review the whole feature for privacy, consent, race and recovery failures, then rerun synthetic tests.
+- [ ] 3.4 Run applicable offline integration tests, lint and strict OpenSpec validation against the release snapshot; record limitations.
