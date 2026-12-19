@@ -71,9 +71,11 @@
 - 2026-12-19: The worker admission evaluator, sealed snapshot helpers, and
   durable cooldown reservation are offline preparation primitives only.
   Reservation uses the CLI lock during its transaction, not for a worker run,
-  and does not authorize dispatch. Task 6.3 remains open: quiet-period
-  authority, a run-length shared lock, integrated immutable snapshots,
-  cancellation and worker execution are not implemented or verified.
+  and does not authorize dispatch. An offline batch helper seals explicitly
+  approved receipt versions under that lock; it is not an atomic repository
+  snapshot or a worker route. Task 6.3 remains open: quiet-period authority,
+  a run-length shared lock, worker-integrated snapshots, cancellation and
+  worker execution are not implemented or verified.
 - 2026-12-18: Task 3.5's journal and archive changes passed independent review
   and a staged-snapshot offline gate (506 tests, Ruff, wheel lifecycle, and
   strict OpenSpec validation). The conservative CLI guard still prevents mixed-inbox model

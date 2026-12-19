@@ -930,7 +930,8 @@ class SealedResultTests(ReceiptCase):
         self.assertFalse(blocked.dispatch_ready)
         self.assertFalse(blocked.manifest()["dispatch_ready"])
 
-    def test_the_module_has_no_in_tree_consumers(self) -> None:
+    def test_the_module_has_only_the_worker_snapshot_consumer(self) -> None:
+        """Static tripwire for accidental consumers, not an isolation proof."""
         package = Path(receipt_snapshot.__file__).parent
         consumers = []
         for path in sorted(package.glob("*.py")):
@@ -939,7 +940,7 @@ class SealedResultTests(ReceiptCase):
             source = path.read_text(encoding="utf-8")
             if "receipt_snapshot" in source or "capture_approved_receipt" in source:
                 consumers.append(path.name)
-        self.assertEqual(consumers, [])
+        self.assertEqual(consumers, ["worker_snapshot.py"])
 
 
 class ExclusionAsymmetryTests(ReceiptCase):
