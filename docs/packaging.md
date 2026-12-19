@@ -41,7 +41,7 @@ Target host:
 | CPython 3.11 on `PATH` as `python3` | The artifact starts with `#!/usr/bin/env python3`. No interpreter is bundled; newer versions are unverified. |
 | Git | `pb init` and `pb status` read the repository. |
 | A writable `PEX_ROOT` | PEX extracts the artifact into its cache. The default is `~/.cache/pex`; set `PEX_ROOT` to move it. |
-| No `pip`, no `virtualenv`, no network | The artifact runs its own environment; the checks below run it without a network interface and without a `pip` import. |
+| No `pip`, no `virtualenv`, no network | The artifact runs its own environment. The checks run without a `pip` import; network isolation is verified only when the host supports `unshare -rn`. |
 | OpenCode or Hermes, only for model-backed curation | The CLI itself works without a harness. |
 
 ## Pinned inputs
@@ -139,10 +139,10 @@ The check needs network access for the build unless `--wheelhouse` is given.
 It uses temporary repositories, a temporary home, and a temporary `PEX_ROOT`; it
 never touches a real profile and never calls a model.
 
-The offline claim depends on the host: the script runs the artifact inside a
-network namespace (`unshare -rn`) when that is available. When it is not, the
-script prints that the network was not excluded, and the offline result is not
-proven.
+The offline claim depends on the host: it is proven only when the
+`unshare -rn true` probe succeeds and the script runs the artifact inside that
+network namespace. If `unshare -rn` is missing or the probe fails, the script
+prints that the network was not excluded, and the offline result is not proven.
 
 ## Install on the target host
 
@@ -169,7 +169,7 @@ no-ops, and refuses to overwrite a file that differs. See
 | The install refused a conflicting file | Nothing was written. Keep or remove the customized file, then run the install again. |
 | The installed assets should be gone | Remove the `skills/project-brain`, `commands/curate.md`, and `agents/project-brain-curator.md` entries the install created, then run the install again to recreate them. |
 | The artifact itself should be replaced | Keep the earlier `pb.pex` and its `pb.pex.sha256` and copy them back over the current ones. |
-| A project was initialized by mistake | `pb init` creates `.projectbrain.toml` and the `knowledge/` directory. Remove them to return to the pre-init state. Keep any knowledge you want to keep; the install never deletes project files. |
+| A project was initialized by mistake | `pb init` creates `.projectbrain.toml` and missing knowledge control files, and preserves existing content. Compare the project with its pre-init state (for example, inspect `git diff` and any pre-init inventory) to identify files that this invocation created. Remove only files confirmed to have been created by it, after checking that no one has changed or added content since. Never delete the whole knowledge directory, which may have existed before initialization or contain later human work. This is manual cleanup, not a product rollback. |
 
 ## Limits
 
