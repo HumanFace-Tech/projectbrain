@@ -1,6 +1,6 @@
 # Harness integrations
 
-Project Brain distributes one shared skill and thin harness adapters. The shared skill contains the curation workflow; the adapters expose it through native harness entry points. Both harnesses run with their own model, permissions, and endpoint configuration.
+Project Brain distributes one shared skill and thin harness adapters. The shared skill contains the curation workflow; the adapters expose it through native harness entry points. OpenCode and Hermes also support CLI-launched curation. Each harness manages its own model, permissions, and endpoint configuration.
 
 ## Installer behavior
 
@@ -68,13 +68,19 @@ The migration uses a non-blocking exclusive advisory lock at `.projectbrain-inst
 
 By default, Claude Code uses `CLAUDE_CONFIG_DIR` when set, otherwise `~/.claude`. Set `CLAUDE_CONFIG_DIR` to an absolute path to select another profile. `pb install --harness claude --home PATH` instead selects `PATH/.claude` and ignores profile environment overrides. For a test or isolated preview, use `--home` with a disposable directory; without it, the command can inspect or change the selected real profile.
 
-The installed `/curate` entry point runs inside Claude Code and uses its active model and inherited permissions. The CLI installer does not configure those settings, add a CLI sandbox, or provide a protected production runner. Native curation is not run by either install command. Select and review Claude Code's model and permission configuration before invoking `/curate`; it is not the same as `pb curate`, which does not currently select Claude Code.
+The installed `/curate` entry point runs inside Claude Code and uses its active model and inherited permissions. Invoke it from Claude Code after the operator has selected and reviewed the model and permissions. This native invocation does not run the Project Brain CLI guard, lock, manifest, or post-run checks. Claude Code permissions and prompts are not a sandbox; a session with the repository root can still reach raw or private material. Installation does not configure Claude Code or add a CLI sandbox.
+
+The CLI accepts `claude` as a harness selection in `pb init`, `pb configure`, and `pb curate`. Claude model values must be bare model names without a provider prefix; provider selection is Hermes-only. This selection can be saved in project or user defaults, but it does not enable CLI dispatch. `pb curate` refuses Claude before creating a plan or launching a harness because endpoint and model enforcement are unverified. This refusal applies to previews and runs, including `--run --yes`.
+
+`--yes` bypasses the interactive confirmation for supported CLI runs; it is not a standing policy or approval, does not verify a Claude endpoint or model, and does not enable Claude CLI curation. Project Brain does not integrate a standing Claude policy. Native `/curate` is an operator-managed invocation, not a CLI-mediated run.
+
+The [headless verification record](claude-headless-verification.md) summarizes the documented `--bare -p` contract and its limits. The documented behavior says `--bare` with `-p` skips hooks, skills, commands, subagents, MCP servers, `CLAUDE.md`, and Claude.ai subscription login; API or cloud credentials must be available through the environment instead. The offline fake-executable probe does not verify those behaviors against a real Claude Code binary, nor does it verify endpoint identity, model identity, or enforcement. Project Brain does not use this headless invocation or pass credentials to it. Do not treat it as a sandbox or production runner.
 
 ## Model and endpoint selection
 
-Project Brain does not call an LLM API itself. The CLI shells out to `opencode run` or finite `hermes chat --oneshot -q ...`. The explicit Hermes `--oneshot` flag avoids relying on `-q` behavior that differs between TTY and non-TTY contexts. Check the [Hermes CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands) for the installed version. Configure provider credentials, custom endpoints, local inference, or a LlamaSwap route in the corresponding harness. Keep keys in the harness's secret store or environment, never in the project configuration or tracked knowledge.
+Project Brain does not call an LLM API itself. CLI-launched curation shells out to `opencode run` or finite `hermes chat --oneshot -q ...`; it does not launch Claude Code. The explicit Hermes `--oneshot` flag avoids relying on `-q` behavior that differs between TTY and non-TTY contexts. Check the [Hermes CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands) for the installed version. Configure provider credentials, custom endpoints, local inference, or a LlamaSwap route in the corresponding harness. Keep keys in the harness's secret store or environment, never in the project configuration or tracked knowledge.
 
-For CLI use, `.projectbrain.toml` and command flags can select the model. OpenCode IDs use `provider/model`; Hermes supports its own provider and model arguments. If not set, the CLI uses the harness default and warns that it cannot identify the inherited provider, endpoint, or cost. Native `/curate` and `/project-brain` always use the active native model.
+For supported CLI curation, `.projectbrain.toml` and command flags can select the model. OpenCode IDs use `provider/model`; Hermes supports its own provider and model arguments. If not set, the CLI uses the harness default and warns that it cannot identify the inherited provider, endpoint, or cost. Claude selection accepts a bare model name for configuration only; `pb curate` refuses to launch it. Native `/curate` and `/project-brain` use the active native model.
 
 The shared workflow asks the harness to run `pb lint` after curation. Ensure `pb` is on the harness process's `PATH`; running from a source checkout does not install the CLI command in the harness environment. Install the package into the environment available to the harness or provide a deliberate wrapper.
 

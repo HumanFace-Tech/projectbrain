@@ -13,7 +13,7 @@
 - [ ] 2.2 Implement checked standing policy for model and actual destination authorization; verify missing, malformed, mismatched and changed policy fail before dispatch without interaction.
 - [ ] 2.3 Add Claude dispatch with strict allowlist, isolated configuration and existing guard, lock, manifest, post-lint and run history; verify fake harness invocation and all refusal and cleanup paths. If actual endpoint or capability cannot be established, leave dispatch unavailable.
 - [x] 2.4 Update selection validation, CLI and wizard for Claude without changing OpenCode or Hermes behavior; verify configuration precedence and unknown-harness rejection. Evidence: staged-snapshot suites (209 tests), Ruff and targeted review; Claude dispatch remains refused.
-- [ ] 2.5 Document native and CLI boundaries, policy, environment credentials, support and limitations; verify examples without model calls.
+- [x] 2.5 Document native and CLI boundaries, policy, environment credentials, support and limitations; verify examples without model calls. Evidence: `docs/integrations.md`, headless verification record and 31 selection tests; no standing policy or Claude dispatch is claimed as integrated.
 - [ ] 2.6 Review consent, permissions and execution as one feature and rerun affected tests.
 
 ## 3. Generic explainer
