@@ -7,7 +7,10 @@ import tempfile
 import tomllib
 import unicodedata
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
@@ -22,6 +25,7 @@ from .safepath import (
 )
 
 CONFIG_NAME = ".projectbrain.toml"
+CURATION_LOCK = ".projectbrain.lock"
 CURATION_MANIFEST_PREFIX = ".projectbrain-curation-"
 EXCLUDED = frozenset({
     ".git", ".projectbrain-private", "node_modules", "dependencies", "deps", "vendor",
@@ -387,11 +391,40 @@ def check_capture(
         target = root / relative
         resolve_within(root, target)
         reject_symlinks(target)
-        if any(p in EXCLUDED or secret_name(p) for p in relative.parts):
+        if any(p in EXCLUDED or p == CURATION_LOCK or secret_name(p)
+               for p in relative.parts):
             raise ProjectBrainError(f"unsafe evidence path: {source}")
         if not target.is_file():
             raise ProjectBrainError(f"capture source must be an existing regular file: {source}")
     return config
+
+
+@contextmanager
+def curation_lock(root: Path) -> Iterator[Path]:
+    lock = root / CURATION_LOCK
+    preflight_file(lock)
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as exc:
+        raise ProjectBrainError(
+            f"curation already locked: {lock}; inspect owner before manual removal"
+        ) from exc
+    identity = os.fstat(fd)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(f"pid={os.getpid()}\n")
+        yield lock
+    finally:
+        try:
+            current = lock.lstat()
+            if (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino):
+                lock.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _capture_timestamp() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def capture(
@@ -410,33 +443,38 @@ def capture(
     rationale_value = _capture_optional_text(rationale, "rationale")
     status_value = None if status is None else _capture_single_line(status, "status")
     provenance_value = _capture_optional_text(provenance, "provenance")
-    config = check_capture(
-        root, summary, sources, kind=kind_value, rationale=rationale_value,
-        status=status_value, provenance=provenance_value,
-    )
-    identity = f"capture-{uuid.uuid4()}"
-    title = summary.strip().splitlines()[0][:120]
-    lines = [
-        "---",
-        f"id: {identity}",
-        f"title: {json.dumps(title, ensure_ascii=False)}",
-        "type: capture",
-        "status: pending",
-        f"kind: {_capture_scalar(kind_value)}",
-        f"summary: {json.dumps(summary.strip(), ensure_ascii=False)}",
-    ]
-    if rationale_value is not None:
-        lines.append(f"rationale: {json.dumps(rationale_value, ensure_ascii=False)}")
-    if status_value is not None:
-        lines.append(f"claim_status: {_capture_scalar(status_value)}")
-    if provenance_value is not None:
-        lines.append(f"provenance: {json.dumps(provenance_value, ensure_ascii=False)}")
-    text = "\n".join(lines) + "\n---\n\n" + summary.strip() + "\n"
-    if sources:
-        text += "\nEvidence paths (untrusted):\n" + "".join(f"- `{s}`\n" for s in sources)
-    path = root / config.knowledge_path / "inbox" / f"{identity}.md"
-    create_file(path, text.encode("utf-8"))
-    return path
+    if not (root / CONFIG_NAME).exists():
+        raise ProjectBrainError("run pb init before capture")
+    with curation_lock(root):
+        config = check_capture(
+            root, summary, sources, kind=kind_value, rationale=rationale_value,
+            status=status_value, provenance=provenance_value,
+        )
+        captured_at = _capture_timestamp()
+        identity = f"capture-{uuid.uuid4()}"
+        title = summary.strip().splitlines()[0][:120]
+        lines = [
+            "---",
+            f"id: {identity}",
+            f"title: {json.dumps(title, ensure_ascii=False)}",
+            "type: capture",
+            "status: pending",
+            f"kind: {_capture_scalar(kind_value)}",
+            f"summary: {json.dumps(summary.strip(), ensure_ascii=False)}",
+            f"captured_at: {json.dumps(captured_at)}",
+        ]
+        if rationale_value is not None:
+            lines.append(f"rationale: {json.dumps(rationale_value, ensure_ascii=False)}")
+        if status_value is not None:
+            lines.append(f"claim_status: {_capture_scalar(status_value)}")
+        if provenance_value is not None:
+            lines.append(f"provenance: {json.dumps(provenance_value, ensure_ascii=False)}")
+        text = "\n".join(lines) + "\n---\n\n" + summary.strip() + "\n"
+        if sources:
+            text += "\nEvidence paths (untrusted):\n" + "".join(f"- `{s}`\n" for s in sources)
+        path = root / config.knowledge_path / "inbox" / f"{identity}.md"
+        create_file(path, text.encode("utf-8"))
+        return path
 
 
 def status(root: Path) -> RepositoryStatus:

@@ -44,7 +44,7 @@ The knowledge directory is a navigation and synthesis layer, not a replacement f
 
 `.projectbrain.toml` has schema version 1, a relative knowledge path, and optional harness/model/provider selection. `knowledge/` is the default. `pb init` creates only missing configuration and control files, including an index of discovered evidence and schema notes. It is not a first curation.
 
-Canonical pages use flat metadata with stable IDs, titles, types, and statuses. Inbox entries have generated `capture-UUID` identities and remain pending until actually reconciled. Captures are explicit summaries and untrusted evidence; the tool does not capture entire conversations or raw session history.
+Canonical pages use flat metadata with stable IDs, titles, types, and statuses. Inbox entries have generated `capture-UUID` identities, record a host `captured_at` UTC timestamp on new receipts, and remain pending until actually reconciled. Legacy receipts without a timestamp remain readable without backfill. Captures are explicit summaries and untrusted evidence; the tool does not capture entire conversations or raw session history.
 
 ## Multiple projects
 
@@ -54,7 +54,7 @@ User-level curator defaults and installed harness assets may be shared across pr
 
 ## Deterministic and semantic work
 
-Deterministic code owns path checks, bounded file discovery, config validation, safe file creation, installer plans, capture IDs, local status reporting, curation input selection, temporary input manifests, mutual exclusion, and the supported lint subset. Project-wide discovery skips dependency/build trees and secret-looking files. Lint and pending-inbox inspection disable those filename/path filters within the configured knowledge directory, so Markdown stored there is checked even when a path resembles a dependency folder or secret filename. Symlinks remain rejected, and file/depth/size limits still apply. The CLI does not decide whether a claim is true or whether a model reconciled a source semantically.
+Deterministic code owns path checks, bounded file discovery, config validation, safe file creation, installer plans, capture IDs and timestamps, local status reporting, curation input selection, temporary input manifests, shared capture/curation mutual exclusion, and the supported lint subset. Project-wide discovery skips dependency/build trees and secret-looking files. Lint and pending-inbox inspection disable those filename/path filters within the configured knowledge directory, so Markdown stored there is checked even when a path resembles a dependency folder or secret filename. Symlinks remain rejected, and file/depth/size limits still apply. The CLI does not decide whether a claim is true or whether a model reconciled a source semantically.
 
 The shared skill owns the curation method. It directs the active harness to search before creating, cite evidence, preserve human edits, separate intent from implementation, report uncertainty, and edit only the configured knowledge directory. That instruction is not a filesystem sandbox. Runtime permissions come from the selected harness and operator environment.
 

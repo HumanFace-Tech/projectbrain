@@ -93,7 +93,7 @@ After `pb init` succeeds, or after `pb install` succeeds and writes files, the C
 
 Receipt capture requires documented operator opt-in for this project and should stay scoped to the current task. `pb capture` records an approved summary as a pending inbox item; it does not start curation. `pb curate inbox` is the manual curation route. Automatic admission and worker dispatch are outside v1.
 
-Host timestamps on new receipts and a shared capture/curation lock are planned v1 changes, but are not implemented yet. For supported CLI harnesses, `pb curate inbox` previews pending items; `pb curate inbox --run` requests separate confirmation before running. In non-interactive use, `--yes` supplies that confirmation and should only be used after reviewing the plan.
+New receipts record a host `captured_at` UTC timestamp, and `pb capture` shares the curation lock with `pb curate inbox` so capture cannot run concurrently with manual curation. Existing receipts remain usable with their original UUIDs and files without timestamp migration or backfill. For supported CLI harnesses, `pb curate inbox` previews pending items; `pb curate inbox --run` requests separate confirmation before running. In non-interactive use, `--yes` supplies that confirmation and should only be used after reviewing the plan.
 
 ## Initialize knowledge
 
@@ -167,7 +167,7 @@ python -m projectbrain capture \
 python -m projectbrain curate inbox
 ```
 
-The capture command writes a pending inbox item. It does not scrape conversations, verify semantic accuracy, or start curation. It does not yet write a host capture timestamp or coordinate with curation through a shared lock. The inbox curation command previews by default. See [curation](curation.md) for reconciliation and acknowledgment rules.
+The capture command writes a pending inbox item with a host `captured_at` UTC timestamp. It takes the shared curation lock so it cannot run concurrently with `pb curate inbox`. It does not scrape conversations, verify semantic accuracy, or start curation. Existing receipts without a timestamp remain usable without migration or backfill. The inbox curation command previews by default. See [curation](curation.md) for reconciliation and acknowledgment rules.
 
 ## Learn the CLI
 

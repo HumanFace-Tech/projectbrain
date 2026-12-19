@@ -39,7 +39,7 @@
 
 - [x] 6.1 Separate the OpenCode primary Project Brain agent from the worker while preserving manual CLI and Hermes native skill use. Prove upgrade preview, conflict refusal, cancellation, and rollback with fake homes (PB-020; depends on 5.1). Evidence: 162 staged-snapshot tests and wheel lifecycle; backups support operator-controlled restoration, not automatic rollback. OpenCode v2.5.1 isolated discovery verified parsing only, not invocation or model behavior.
 - [x] 6.2 Verify route capability and model provenance; test native inheritance versus an explicitly pinned CLI/worker model, then enable only a verified route and report manual fallback on unsupported versions (PB-002/PB-022). Evidence: 94 staged-snapshot tests; no worker adapter or version gate exists, so no worker route is enabled. Native inheritance is documented, not proof of actual model identity or parity.
-- [ ] 6.3 Implement and test the v1 manual-capture boundary: new receipts record host capture timestamps, `pb capture` and `pb curate inbox` share a curation lock, and existing v1 UUIDs/files remain usable without migration or timestamp backfill. Keep `pb curate inbox` available for manual curation. No admission threshold, budgets, quiet period, cooldown, worker dispatch, worker snapshots, or worker cancellation is part of this task.
+- [x] 6.3 Implement and test the v1 manual-capture boundary: new receipts record host capture timestamps, `pb capture` and `pb curate inbox` share a curation lock, and existing v1 UUIDs/files remain usable without migration or timestamp backfill. Keep `pb curate inbox` available for manual curation. No admission threshold, budgets, quiet period, cooldown, worker dispatch, worker snapshots, or worker cancellation is part of this task. Evidence: focused lock and compatibility tests, Ruff and independent review.
 - [ ] 6.4 Deferred beyond v1: wire an opted-in agent workflow to a separate admission check after receipt capture. This remains future work; no post-capture admission workflow or automatic dispatch is claimed as implemented.
 - [ ] 6.5 Deferred beyond v1: review and verify agent migrations, worker permissions and model binding, worker contention, and worker failure handling. This review is not a v1 completion gate because worker admission and dispatch are out of scope.
 
@@ -54,7 +54,7 @@
 ## Execution and handoff
 
 - 2026-12-19: The owner decision supersedes the earlier worker decision recorded
-  at `79f984`. V1 supports manual `pb curate inbox`; task 6.3 still needs host
+  at `79f984`. V1 supports manual `pb curate inbox`; task 6.3 adds host
   capture timestamps on new receipts and a shared `pb capture` curation lock.
   Existing v1 receipt UUIDs and files remain unchanged and usable. The worker
   admission direction recorded at `87f25a` is deferred beyond v1. No admission

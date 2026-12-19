@@ -21,16 +21,17 @@ from .ingestion import (
 from .installer import ASSETS, literal_text
 from .repository import (
     CONFIG_NAME,
+    CURATION_LOCK,
     CURATION_MANIFEST_PREFIX,
     EXCLUDED,
     Config,
     check_config,
+    curation_lock,
     discover_full,
     load_config,
     read_text,
     secret_name,
 )
-from .safepath import preflight_file
 from .validation import validate
 
 MODES = ("initial", "inbox", "changes", "lint", "full")
@@ -242,7 +243,7 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
             if record[:2].strip()[:1] in {"R", "C"}:
                 next(records, None)
             relative = Path(name)
-            if (name not in {CONFIG_NAME, ".projectbrain.lock"}
+            if (name not in {CONFIG_NAME, CURATION_LOCK}
                     and not name.startswith(config.knowledge_path + "/")
                     and not any(p in EXCLUDED or secret_name(p)
                                 or p.startswith(CURATION_MANIFEST_PREFIX) for p in relative.parts)
@@ -370,16 +371,7 @@ def run_curation(plan: CurationPlan, confirmed: bool) -> int:
         raise ProjectBrainError("curation requires explicit consent")
     for relative_path, expected_digest in plan.input_digests.items():
         verify_input_digest(plan.root, relative_path, expected_digest)
-    lock = plan.root / ".projectbrain.lock"
-    preflight_file(lock)
-    try:
-        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError as exc:
-        raise ProjectBrainError(f"curation already locked: {lock}; inspect owner before manual removal") from exc
-    identity = os.fstat(fd)
-    try:
-        with os.fdopen(fd, "w") as stream:
-            stream.write(f"pid={os.getpid()}\n")
+    with curation_lock(plan.root):
         # The guard runs again after the lock and before any manifest or harness
         # launch, so material that appeared after the preview stops the run.
         _model_run_guard(plan.root, config, plan.mode)
@@ -430,10 +422,3 @@ def run_curation(plan: CurationPlan, confirmed: bool) -> int:
         finally:
             if started_at_ms is not None and outcome is not None:
                 _record_history(plan, outcome, started_at_ms)
-    finally:
-        try:
-            current = lock.lstat()
-            if (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino):
-                lock.unlink()
-        except FileNotFoundError:
-            pass
