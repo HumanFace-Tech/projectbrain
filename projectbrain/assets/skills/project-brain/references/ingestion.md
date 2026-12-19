@@ -43,7 +43,7 @@ or deletes raw input.
 
 Native OpenCode and Hermes invocations bypass this CLI guard and do not check
 for private storage. Prompts and inherited harness permissions are not a
-sandbox. Native curation remains operator-managed pending Nikro's policy
+sandbox. Native curation remains operator-managed pending a policy
 decision; that management does not enforce raw-access consent. Do not read,
 inspect, or process raw drops through a native invocation, and do not claim
 that such a route satisfies the raw-processing workflow. Stop before accessing
