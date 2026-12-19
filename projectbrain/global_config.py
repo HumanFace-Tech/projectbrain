@@ -17,7 +17,12 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from .errors import ProjectBrainError
-from .repository import Config, check_selection, read_text
+from .repository import (
+    SELECTION_HARNESSES,
+    Config,
+    check_selection,
+    read_text,
+)
 from .safepath import preflight_file
 
 GLOBAL_DIRECTORY = "projectbrain"
@@ -190,6 +195,8 @@ def resolve_selection(cli: Layer, project: Layer, user: Layer) -> Selection:
     for source, layer in layers:
         selected = selects(source, layer)
         if selected is not None:
+            if selected not in SELECTION_HARNESSES:
+                raise ProjectBrainError("harness must be opencode, hermes, or claude")
             harness, harness_source = selected, source
             break
     model, model_source = None, DEFAULT_SOURCE

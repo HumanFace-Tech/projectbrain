@@ -12,7 +12,7 @@
 - [x] 2.1 Verify documented Claude headless flags and safety limitations without a model call; test fake executable behavior and record any capabilities that cannot be established offline. Evidence: six synthetic probe tests and `docs/claude-headless-verification.md`; real enforcement remains unverified.
 - [ ] 2.2 Implement checked standing policy for model and actual destination authorization; verify missing, malformed, mismatched and changed policy fail before dispatch without interaction.
 - [ ] 2.3 Add Claude dispatch with strict allowlist, isolated configuration and existing guard, lock, manifest, post-lint and run history; verify fake harness invocation and all refusal and cleanup paths. If actual endpoint or capability cannot be established, leave dispatch unavailable.
-- [ ] 2.4 Update selection validation, CLI and wizard for Claude without changing OpenCode or Hermes behavior; verify configuration precedence and unknown-harness rejection.
+- [x] 2.4 Update selection validation, CLI and wizard for Claude without changing OpenCode or Hermes behavior; verify configuration precedence and unknown-harness rejection. Evidence: staged-snapshot suites (209 tests), Ruff and targeted review; Claude dispatch remains refused.
 - [ ] 2.5 Document native and CLI boundaries, policy, environment credentials, support and limitations; verify examples without model calls.
 - [ ] 2.6 Review consent, permissions and execution as one feature and rerun affected tests.
 
@@ -28,4 +28,4 @@
 
 - The committed subset passed 619 tests with sandbox tests required, Ruff, wheel lifecycle and strict OpenSpec validation in a disposable checkout. This does not verify the unfinished working-tree prototypes or complete the integration gate.
 - Tasks 2.2–2.3 remain blocked: a written policy and fake executable do not establish that the actual Claude request uses the approved endpoint and model. The required runtime/egress decision is recorded in `BLOCKERS.md`; no production Claude dispatch is enabled.
-- Policy parsing and fail-closed Claude selection are uncommitted prototypes, not completed tasks. Preserve them and the unrelated release work. No real-profile installation or live model call was made.
+- Policy parsing remains an uncommitted prototype, not a completed task. Claude selection fails closed before dispatch. Preserve the unrelated release work. No real-profile installation or live model call was made.

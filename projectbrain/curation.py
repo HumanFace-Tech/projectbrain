@@ -56,6 +56,10 @@ GUARD_SCAN_REFUSAL = (
 HISTORY_WARNING = (
     "Warning: run history update failed; curation outcome is unchanged."
 )
+CLAUDE_CURATION_UNAVAILABLE = (
+    "Claude Code CLI curation is unavailable: endpoint and model enforcement are "
+    "unverified. No harness was launched."
+)
 
 
 def _record_history(
@@ -210,8 +214,12 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
         raise ProjectBrainError(f"unknown curation mode: {mode}")
     if not (root / CONFIG_NAME).is_file():
         raise ProjectBrainError("run pb init before curate")
-    _model_run_guard(root, config, mode)
     harness = config.harness or "opencode"
+    if harness == "claude":
+        raise ProjectBrainError(CLAUDE_CURATION_UNAVAILABLE)
+    if harness not in {"opencode", "hermes"}:
+        raise ProjectBrainError(f"unknown harness: {harness}")
+    _model_run_guard(root, config, mode)
     if config.provider and harness != "hermes":
         raise ProjectBrainError("provider is Hermes-only; OpenCode model must be provider/model")
     if (harness == "opencode" and config.model
@@ -334,14 +342,15 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
         argv = ["opencode", "run", "--dir", str(root)]
         if config.model:
             argv.extend(["--model", config.model])
-    else:
+        argv.append(prompt)
+    elif harness == "hermes":
         argv = ["hermes", "chat", "--oneshot", "-q", prompt]
         if config.model:
             argv.extend(["--model", config.model])
         if config.provider:
             argv.extend(["--provider", config.provider])
-    if harness == "opencode":
-        argv.append(prompt)
+    else:
+        raise ProjectBrainError(f"unknown harness: {harness}")
     return CurationPlan(root, mode, argv, prompt, inputs, no_work, config.model is None,
                         input_review, message, input_digests)
 

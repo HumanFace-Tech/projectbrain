@@ -293,16 +293,16 @@ class ClaudeInstallCase(unittest.TestCase):
         )
         self.assertNotIn(claude_profile / "commands/curate.md", claude_destinations)
 
-    def test_install_choice_does_not_expand_selection_cli(self) -> None:
+    def test_install_and_selection_cli_accept_claude(self) -> None:
         self.assertEqual(
             parser().parse_args(["install", "--harness", "claude"]).harness, "claude"
         )
         for command in ("init", "configure", "curate"):
             with self.subTest(command=command):
-                stream = io.StringIO()
-                with contextlib.redirect_stderr(stream), self.assertRaises(SystemExit):
-                    parser().parse_args([command, "--harness", "claude"])
-                self.assertIn("invalid choice", stream.getvalue())
+                self.assertEqual(
+                    parser().parse_args([command, "--harness", "claude"]).harness,
+                    "claude",
+                )
 
 
     def test_relative_claude_override_isolated_in_detect_and_wizard(self) -> None:

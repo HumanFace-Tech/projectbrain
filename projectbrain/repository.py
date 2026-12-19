@@ -33,6 +33,8 @@ MAX_FILES = 5000
 MAX_DEPTH = 12
 MAX_TEXT = 1_000_000
 CONTROL_FORMAT_CATEGORIES = frozenset({"Cc", "Cf"})
+SELECTION_HARNESSES = ("opencode", "hermes", "claude")
+_CLAUDE_MODEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._:+@-]*[A-Za-z0-9])?")
 
 
 def control_format_characters(value: str) -> list[str]:
@@ -90,8 +92,9 @@ def check_selection(harness: str | None, model: str | None,
                     provider: str | None) -> tuple[str | None, str | None, str | None]:
     """Validate one harness, provider, and model selection.
 
-    The selection is validated as a unit: a provider belongs to Hermes, and an
-    OpenCode model is a `provider/model` pair.
+    The selection is validated as a unit: a provider belongs to Hermes, an
+    OpenCode model is a `provider/model` pair, and a Claude model is a bare
+    model name with no provider prefix.
     """
     for key, value in (("harness", harness), ("model", model), ("provider", provider)):
         if value is not None and (
@@ -105,13 +108,21 @@ def check_selection(harness: str | None, model: str | None,
                 raise ProjectBrainError(
                     f"{key} contains control or format characters: {', '.join(rejected)}"
                 )
-    if harness not in {None, "opencode", "hermes"}:
-        raise ProjectBrainError("harness must be opencode or hermes")
+    if harness not in {None, *SELECTION_HARNESSES}:
+        raise ProjectBrainError("harness must be opencode, hermes, or claude")
     if provider and harness != "hermes":
+        if harness == "claude":
+            raise ProjectBrainError(
+                "provider is Hermes-only; Claude accepts only a bare model name"
+            )
         raise ProjectBrainError("provider is Hermes-only; use provider/model as the OpenCode model")
     if ((harness or "opencode") == "opencode" and model
             and not re.fullmatch(r"[^/\s]+/[^\s]+", model)):
         raise ProjectBrainError("OpenCode model requires provider/model")
+    if harness == "claude" and model and not _CLAUDE_MODEL.fullmatch(model):
+        raise ProjectBrainError(
+            "Claude model requires a bare model name without a provider prefix"
+        )
     return harness, model, provider
 
 

@@ -10,7 +10,12 @@ from pathlib import Path
 from types import ModuleType
 
 from . import __version__, inbox_journal
-from .curation import MODES, curation_plan, run_curation
+from .curation import (
+    CLAUDE_CURATION_UNAVAILABLE,
+    MODES,
+    curation_plan,
+    run_curation,
+)
 from .discovery import candidate_summary, discover_candidates
 from .errors import ProjectBrainError
 from .global_config import (
@@ -39,7 +44,6 @@ from .install_migration import (
     migration_preview,
 )
 from .installer import (
-    HARNESSES,
     INSTALL_HARNESSES,
     apply_install,
     console_text,
@@ -50,6 +54,7 @@ from .installer import (
     summarize_install,
 )
 from .repository import (
+    SELECTION_HARNESSES,
     capture,
     check_config,
     config_text,
@@ -79,8 +84,11 @@ def parser() -> argparse.ArgumentParser:
     )
     for command in ("init", "configure", "curate"):
         item = commands.add_parser(command)
-        item.add_argument("--harness", choices=HARNESSES)
-        item.add_argument("--model", help="OpenCode provider/model or Hermes model")
+        item.add_argument("--harness", choices=SELECTION_HARNESSES)
+        item.add_argument(
+            "--model",
+            help="OpenCode provider/model, Hermes model, or bare Claude model",
+        )
         item.add_argument("--provider", help="Hermes provider only")
         item.add_argument("--home", type=Path,
                           help="isolated synthetic home for user-level defaults; ignores XDG_CONFIG_HOME")
@@ -230,7 +238,8 @@ def install_command(args: argparse.Namespace) -> int:
                 print(console_text(literal_text(f"Backup manifest: {result.manifest}")))
         if harness == "claude":
             print("Next: pb init. Native Claude Code: /curate. "
-                  "pb configure and pb curate do not select Claude Code yet.")
+                  "Claude Code CLI curation is unavailable; pb configure may select it, "
+                  "but no harness will be launched.")
             print("Select your model in Claude Code before native curation.")
         return 0
     state = summarize_install(plan)
@@ -250,7 +259,8 @@ def install_command(args: argparse.Namespace) -> int:
     print(f"Installed {len(created)} files. Native provider/permission configuration is managed by the harness.")
     if harness == "claude":
         print("Next: pb init. Native Claude Code: /curate. "
-              "pb configure and pb curate do not select Claude Code yet.")
+              "Claude Code CLI curation is unavailable; pb configure may select it, "
+              "but no harness will be launched.")
         print("Select your model in Claude Code before native curation.")
     else:
         print("Next: pb init; pb configure --harness " + harness + "; pb curate initial (preview).")
@@ -472,6 +482,8 @@ def execute(args: argparse.Namespace) -> int:
                 print(f"Saved user defaults to {user_path}. The repository was not changed.")
                 print(user_config_text(defaults), end="")
                 print(selection_line(selection))
+                if selection.harness == "claude":
+                    print(CLAUDE_CURATION_UNAVAILABLE)
                 return 0
         if args.command == "curate":
             config = effective
@@ -491,12 +503,18 @@ def execute(args: argparse.Namespace) -> int:
             print(literal_text(
                 "Unassessed candidates (manual review): " + ", ".join(source_map.unassessed)
             ))
-        print("Next: pb configure --harness opencode --model provider/model; pb curate initial (preview).")
+        if selection.harness == "claude":
+            print("Next: select your model in Claude Code, then native /curate. "
+                  + CLAUDE_CURATION_UNAVAILABLE)
+        else:
+            print("Next: pb configure --harness opencode --model provider/model; pb curate initial (preview).")
         print(selection_line(selection))
     elif args.command == "configure":
         save_config(root, config)
         print(literal_text(config_text(config)), end="")
         print(selection_line(selection))
+        if selection.harness == "claude":
+            print(CLAUDE_CURATION_UNAVAILABLE)
     elif args.command == "capture":
         if args.summary is not None and args.summary_option is not None:
             raise ProjectBrainError("supply summary once")

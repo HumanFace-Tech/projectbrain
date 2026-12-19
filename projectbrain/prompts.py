@@ -9,7 +9,12 @@ import questionary
 from prompt_toolkit import print_formatted_text
 from prompt_toolkit.formatted_text import FormattedText
 
-from .curation import MODES, curation_plan, run_curation
+from .curation import (
+    CLAUDE_CURATION_UNAVAILABLE,
+    MODES,
+    curation_plan,
+    run_curation,
+)
 from .discovery import candidate_summary, discover_candidates
 from .errors import ProjectBrainError
 from .global_config import (
@@ -65,7 +70,13 @@ HARNESS_KEEP = "keep"
 HARNESS_CLEAR = "clear"
 HARNESS_OPENCODE = "opencode"
 HARNESS_HERMES = "hermes"
+HARNESS_CLAUDE = "claude"
 DEFAULT_HARNESS = "opencode"
+HARNESS_LABELS = {
+    HARNESS_OPENCODE: "OpenCode",
+    HARNESS_HERMES: "Hermes",
+    HARNESS_CLAUDE: "Claude Code",
+}
 
 
 class Cancelled(KeyboardInterrupt):
@@ -225,6 +236,11 @@ def harness_choices(scope_harness: str | None, lower: Selection) -> list[questio
         ))
     choices.append(questionary.Choice("OpenCode", value=HARNESS_OPENCODE))
     choices.append(questionary.Choice("Hermes", value=HARNESS_HERMES))
+    choices.append(questionary.Choice(
+        "Claude Code", value=HARNESS_CLAUDE,
+        description=("Select Claude Code for this scope; CLI curation is unavailable "
+                     "until endpoint and model enforcement are verified"),
+    ))
     if scope_harness:
         choices.append(questionary.Choice(
             f"Clear this scope's harness override; inherit {harness_label(lower.harness)}",
@@ -258,7 +274,7 @@ def model_choices(next_harness: str) -> list[questionary.Choice]:
     """Build the model choices for the harness that is effective next.
 
     The advertised OpenCode catalog is offered only for OpenCode, so a Hermes
-    selection never reads a catalog.
+    or Claude selection never reads a catalog.
     """
     choices = [questionary.Choice(
         "Inherited model (user default or harness model)", value=MODEL_INHERIT,
@@ -350,10 +366,11 @@ def choose_model(next_harness: str, config: Config) -> str | None:
         return None
     if answer == MODEL_ADVERTISED:
         return choose_advertised_model(config.model)
-    return ask_text(
-        "Model (provider/model for OpenCode; model name for Hermes)",
-        config.model or "",
-    ).strip() or None
+    if next_harness == HARNESS_CLAUDE:
+        message = "Model (bare Claude model name, no provider prefix)"
+    else:
+        message = "Model (provider/model for OpenCode; model name for Hermes)"
+    return ask_text(message, config.model or "").strip() or None
 
 
 def choose_provider(next_harness: str, scope_provider: str | None,
@@ -385,17 +402,21 @@ def settings(root: Path, config: Config, lower: Selection | None = None) -> Conf
     """
     inherited = lower or Selection()
     override, next_harness = choose_harness(config.harness, inherited)
+    if next_harness == HARNESS_CLAUDE:
+        print(literal("Claude Code CLI curation is unavailable: endpoint and model "
+                      "enforcement are unverified."))
     if next_harness != "hermes" and config.provider:
         print(literal(f"Warning: the Hermes provider {config.provider} is Hermes-only."))
-        print(literal("Hermes provider will be cleared for OpenCode."))
+        label = HARNESS_LABELS.get(next_harness, next_harness)
+        print(literal(f"Hermes provider will be cleared for {label}."))
         if not confirm("Remove the Hermes provider from this scope?"):
             return None
     model = choose_model(next_harness, config)
     provider = choose_provider(next_harness, config.provider, inherited.provider)
-    if override is None and next_harness == "hermes" and (model or provider):
-        # A scope that stores a model or a provider pins its harness, so the
-        # version 1 rule cannot rebind an inherited Hermes to OpenCode.
-        override = "hermes"
+    if override is None and next_harness != HARNESS_OPENCODE and (model or provider):
+        # A scope that stores a model or provider pins its harness, so the
+        # version 1 rule cannot rebind an inherited Hermes or Claude to OpenCode.
+        override = next_harness
     return check_config(root, replace(config, harness=override, model=model, provider=provider))
 
 
@@ -453,6 +474,8 @@ def configure(root: Path, config: Config | None = None, user_defaults: UserDefau
             summary([("Effective harness", (f"{selection.harness or 'harness default (OpenCode)'} "
                                             f"({selection.harness_source})")),
                      ("Effective model", f"{selection.model or 'inherited'} ({selection.model_source})")])
+            if selection.harness == HARNESS_CLAUDE and chosen.harness != HARNESS_CLAUDE:
+                print(literal(CLAUDE_CURATION_UNAVAILABLE))
         else:
             print("Cancelled.")
         return 0
@@ -499,14 +522,16 @@ def init(root: Path) -> int:
 
 def curate(root: Path) -> int:
     section("Curate knowledge")
-    mode = questionary.select(
-        "Curation scope", choices=[questionary.Choice(f"{mode}: {MODE_DESCRIPTIONS[mode]}", value=mode)
-                                   for mode in MODES], default="inbox", style=style(),
-    ).unsafe_ask()
     config = load_config(root)
     selection = effective_selection(config)
     config = check_config(root, replace(config, harness=selection.harness, model=selection.model,
                                         provider=selection.provider))
+    if selection.harness == HARNESS_CLAUDE:
+        raise ProjectBrainError(CLAUDE_CURATION_UNAVAILABLE)
+    mode = questionary.select(
+        "Curation scope", choices=[questionary.Choice(f"{mode}: {MODE_DESCRIPTIONS[mode]}", value=mode)
+                                   for mode in MODES], default="inbox", style=style(),
+    ).unsafe_ask()
     plan = curation_plan(root, mode, config)
     review_settings(root, config, selection)
     summary([("Scope", MODE_DESCRIPTIONS[mode]), ("Input paths", len(plan.inputs)),
