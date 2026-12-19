@@ -184,6 +184,38 @@ The OpenCode `/curate` command and Hermes `/project-brain` skill use the active 
 
 Project Brain installation does not modify OpenCode permissions or Hermes tool permissions. Those are inherited from the harness runtime. Configure any approval policy, sandbox, filesystem boundary, network policy, or provider connection using the harness and operating environment's supported configuration. Restart OpenCode after installation to load its copied command, skill, and agent assets.
 
+## Model provenance by route
+
+Two routes reach a model, and they do not share one.
+
+The native route uses the active model in the harness. OpenCode `/curate` invokes the curator agent, while the Project Brain primary agent directs curation requests to that command or to the manual CLI; neither agent reads the CLI's TOML model/provider settings. Hermes `/project-brain` runs as a native skill and also inherits the active harness model. Project Brain does not pin a model for these native routes or read the native harness configuration. The run reports model, provider, and endpoint details only when the runtime exposes them; otherwise it discloses that they are unknown.
+
+The CLI route is `pb curate`. It resolves one selection across the precedence layers above and pins the model in the harness argument list when a CLI flag or configuration layer supplies one. It prints the layer each value came from:
+
+```
+Effective: harness=opencode (project), model=provider/model (project), provider=none (default)
+```
+
+The `provider/model` value above is a placeholder, not a working model name.
+
+The source is `cli` for an explicit flag, `project` for `.projectbrain.toml`, `user` for the user-level defaults, and `default` when no layer selects a value. When no layer selects a model, the CLI runs the harness with the harness's own model and prints:
+
+```
+Warning: model inherited from harness; provider, cost and endpoint are unknown to Project Brain.
+```
+
+That warning is the limit of the CLI route: an inherited model is not a model Project Brain chose, and its provider, endpoint, and cost stay unknown. The routes are not interchangeable, and no report claims that they run the same model.
+
+Claude Code native `/curate` and its curator agent also inherit the active Claude Code model. However, `pb curate` refuses Claude Code dispatch because endpoint and model enforcement are unverified; selecting Claude Code in configuration does not make CLI curation available.
+
+### No background worker route
+
+This release ships no background curator worker or worker adapter. The CLI has no worker command. `pb curate` runs the supported harness in the foreground and waits for it; Claude Code CLI dispatch is refused.
+
+Because no worker adapter exists, no worker route is enabled, and there is no route capability or harness version gate to evaluate. When the harness cannot be launched, Project Brain reports the failure and leaves inbox items pending. `pb curate inbox` is the manual fallback, not an automatic or unguarded path: it is subject to the CLI's model-run guard, which refuses curation when raw or blocked inbox inputs, an incomplete inbox scan, or private storage is present.
+
+Worker admission, opt-in, budgets, and the version handling of a future route are separate work. See [the research notes](research.md) and [the next-revision contract](next-revision-contracts.md).
+
 ## Installation locations and snapshots
 
 `pb install` detects the two harness executables and default profile locations. The interactive menu can install one or both targets per run; the `--harness` CLI option selects a single target:
