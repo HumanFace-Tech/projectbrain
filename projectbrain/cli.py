@@ -9,7 +9,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from types import ModuleType
 
-from . import __version__, inbox_journal
+from . import __version__, inbox_journal, sensitivity_review
 from .claude_policy import (
     RequestedBinding,
     load_standing_policy,
@@ -70,6 +70,7 @@ from .repository import (
     repository_root,
     save_config,
 )
+from .sensitivity_approval import DestinationState
 from .validation import LIMITS, validate
 
 
@@ -178,6 +179,50 @@ def parser() -> argparse.ArgumentParser:
         help="finish archive transitions for acknowledged input versions",
     )
     for action_parser in journal_actions.choices.values():
+        action_parser.add_argument("--root", type=Path, default=argparse.SUPPRESS,
+                                   help="start path inside the Git repository")
+    review = commands.add_parser(
+        "review",
+        help="private rewrite proposal and explicit approval; no publication",
+    )
+    review_actions = review.add_subparsers(dest="review_action")
+    propose = review_actions.add_parser(
+        "propose",
+        help="store one private candidate bound to an already private staged input",
+    )
+    propose.add_argument("input_id")
+    propose.add_argument("digest")
+    propose.add_argument("--destination", required=True)
+    propose.add_argument(
+        "--expected-destination", choices=("absent", "present"), required=True,
+    )
+    propose.add_argument("--expected-destination-digest")
+    propose.add_argument("--expected-destination-size", type=int)
+    candidate_input = propose.add_mutually_exclusive_group(required=True)
+    candidate_input.add_argument(
+        "--candidate-file",
+        help="repository-relative path to exact candidate bytes; never candidate text",
+    )
+    candidate_input.add_argument(
+        "--candidate-stdin", action="store_true",
+        help="read exact candidate bytes from standard input, not argv",
+    )
+    preview = review_actions.add_parser(
+        "preview",
+        help="show exact candidate wording only to an interactive human terminal",
+    )
+    preview.add_argument("proposal_id")
+    approve = review_actions.add_parser(
+        "approve",
+        help="record explicit interactive approval of one exact proposal",
+    )
+    approve.add_argument("proposal_id")
+    reject = review_actions.add_parser(
+        "reject",
+        help="record an explicit rejection of one exact proposal",
+    )
+    reject.add_argument("proposal_id")
+    for action_parser in review_actions.choices.values():
         action_parser.add_argument("--root", type=Path, default=argparse.SUPPRESS,
                                    help="start path inside the Git repository")
     commands.add_parser("discover")
@@ -435,6 +480,110 @@ def journal_command(args: argparse.Namespace, root: Path) -> int:
     return journal_transition(args, root, action)
 
 
+def review_command(args: argparse.Namespace, root: Path) -> int:
+    action = getattr(args, "review_action", None)
+    if action is None:
+        raise ProjectBrainError(
+            "review needs an action: propose, preview, approve or reject"
+        )
+    if action == "propose":
+        if args.expected_destination == "absent":
+            if (
+                args.expected_destination_digest is not None
+                or args.expected_destination_size is not None
+            ):
+                raise ProjectBrainError(
+                    "absent destination state must not include digest or size"
+                )
+            destination_state = DestinationState.absent()
+        else:
+            if (
+                args.expected_destination_digest is None
+                or args.expected_destination_size is None
+            ):
+                raise ProjectBrainError(
+                    "present destination state requires digest and size"
+                )
+            destination_state = DestinationState.present(
+                args.expected_destination_digest,
+                args.expected_destination_size,
+            )
+        if args.candidate_stdin:
+            stream = getattr(sys.stdin, "buffer", sys.stdin)
+            candidate = sensitivity_review.load_candidate_stream(stream)
+        else:
+            candidate = sensitivity_review.load_candidate_file(
+                root, args.candidate_file
+            )
+        if not candidate.ok:
+            raise ProjectBrainError(candidate.reason)
+        result = sensitivity_review.propose_review(
+            root,
+            args.input_id,
+            args.digest,
+            candidate.read_candidate(),
+            destination=args.destination,
+            expected_destination_state=destination_state,
+        )
+        if not result.ok:
+            raise ProjectBrainError(result.reason)
+        journal_print(result.manifest())
+        return 0
+    if action == "preview":
+        if not interactive_terminal():
+            raise ProjectBrainError(
+                "candidate preview requires an interactive terminal on stdin and stdout"
+            )
+        preview = sensitivity_review.candidate_preview(root, args.proposal_id)
+        if not preview.ok:
+            raise ProjectBrainError(preview.reason)
+        sys.stdout.write(
+            sensitivity_review.render_candidate_preview(
+                preview.read_candidate()
+            )
+        )
+        return 0
+    if action == "approve":
+        if not interactive_terminal():
+            raise ProjectBrainError(
+                "approval requires an interactive terminal on stdin and stdout"
+            )
+
+        def render_and_confirm(
+            proposal: sensitivity_review.StoredProposal,
+            candidate: bytes,
+        ) -> bool:
+            sys.stdout.write(
+                sensitivity_review.render_approval_binding(proposal)
+            )
+            sys.stdout.write("--- CANDIDATE PREVIEW BEGIN ---\n")
+            sys.stdout.write(
+                sensitivity_review.render_candidate_preview(candidate)
+            )
+            sys.stdout.write("\n--- CANDIDATE PREVIEW END ---\n")
+            return confirm("Approve this exact candidate and binding?")
+
+        result = sensitivity_review.approve_review(
+            root, args.proposal_id, confirm=render_and_confirm
+        )
+        if result.status == sensitivity_review.CANCELLED_STATUS:
+            print("Cancelled.")
+            return 0
+        if not result.ok:
+            raise ProjectBrainError(result.reason)
+        journal_print(result.manifest())
+        return 0
+    if action == "reject":
+        result = sensitivity_review.review_decision(
+            root, args.proposal_id, approved=False
+        )
+        if not result.ok:
+            raise ProjectBrainError(result.reason)
+        journal_print(result.manifest())
+        return 0
+    raise ProjectBrainError(f"unknown review action: {action}")
+
+
 def claude_pre_dispatch_check(
     root: Path, selection: Selection, args: argparse.Namespace
 ) -> None:
@@ -510,6 +659,8 @@ def execute(args: argparse.Namespace) -> int:
         return 0
     if args.command == "journal":
         return journal_command(args, root)
+    if args.command == "review":
+        return review_command(args, root)
     config = load_config(root)
     selection = Selection()
     if args.command in {"init", "configure", "curate"}:
