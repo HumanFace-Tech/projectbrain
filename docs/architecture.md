@@ -44,6 +44,12 @@ The knowledge directory is a navigation and synthesis layer, not a replacement f
 
 Canonical pages use flat metadata with stable IDs, titles, types, and statuses. Inbox entries have generated `capture-UUID` identities and remain pending until actually reconciled. Captures are explicit summaries and untrusted evidence; the tool does not capture entire conversations or raw session history.
 
+## Multiple projects
+
+One installed `pb` CLI or package can target multiple separate Git repositories. Each repository owns its `.projectbrain.toml`, configured knowledge directory, inbox and acknowledgment state, and Git history. Project commands discover and operate on the selected repository; invalid configuration or an unsafe or incomplete curation preflight fails rather than falling back to another repository's data.
+
+User-level curator defaults and installed harness assets may be shared across projects. Defaults select CLI curation settings only, and copied harness assets do not combine project knowledge or grant access to it. Project Brain has no global cross-project knowledge store, synchronization mechanism, or service. Any cross-project aggregation is future work and requires explicit authorization and isolation appropriate to the participating projects. See [configuration](configuration.md) for user-level defaults and [security](security.md) for access and curation safeguards.
+
 ## Deterministic and semantic work
 
 Deterministic code owns path checks, bounded file discovery, config validation, safe file creation, installer plans, capture IDs, local status reporting, curation input selection, temporary input manifests, mutual exclusion, and the supported lint subset. Project-wide discovery skips dependency/build trees and secret-looking files. Lint and pending-inbox inspection disable those filename/path filters within the configured knowledge directory, so Markdown stored there is checked even when a path resembles a dependency folder or secret filename. Symlinks remain rejected, and file/depth/size limits still apply. The CLI does not decide whether a claim is true or whether a model reconciled a source semantically.
