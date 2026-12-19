@@ -342,7 +342,7 @@ class PromptFlowTests(ProjectCase):
         with patch("shutil.which", return_value="/fake/bin/opencode"):
             prompts.install(self.home)
         choice = self.checkbox.call_args.kwargs["choices"][0]
-        self.assertEqual(choice.title, "📦 OpenCode — ready to install (5 files)")
+        self.assertEqual(choice.title, "📦 OpenCode — ready to install (6 files)")
         plan = install_plan("opencode", self.home)
         apply_install(plan)
         prompts.install(self.home)
