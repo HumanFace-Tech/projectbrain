@@ -574,6 +574,7 @@ class UpgradeLifecycleTests(unittest.TestCase):
             expected_missing,
             [
                 "agents/project-brain.md",
+                "skills/project-brain/references/sensitivity.md",
                 "skills/project-brain/templates/source-catalog.md",
             ],
         )
