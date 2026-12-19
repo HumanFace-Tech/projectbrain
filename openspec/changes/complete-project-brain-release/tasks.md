@@ -20,7 +20,7 @@
 - [x] 3.3 Add private staging and archive preflight; verify Git ignore and tracked-path checks, containment, race/failure behavior, endpoint consent, bounded sizes, and content-free logs and manifests on disposable repositories (PB-009). Evidence: `tests/test_private_staging.py`; archive transition is 3.5.
 - [x] 3.4 Define the sanitized catalog schema, citations and extraction/reconciliation guidance; test durable anchors, duplicates, unknown participants, stale or conflicting evidence, and that raw text never becomes a catalog entry (PB-010). Evidence: `tests/test_asset_contracts.py`; semantic quality remains unverified without approved model evaluation.
 - [x] 3.5 Add atomic journal, exact-digest acknowledgment and restart-safe archive transitions; inject failure before and after each durable transition, and verify partial results, concurrent drops, changed files, collisions, and retries do not lose input (PB-011). Evidence: journal and recovery tests; independent review approved the local durability slice.
-- [ ] 3.6 Close the feature with one `@code-critique` review of intake, privacy, provenance and durability. Update ingestion docs with verified behavior and rerun affected tests after fixes.
+- [x] 3.6 Close the feature with one `@code-critique` review of intake, privacy, provenance and durability. Update ingestion docs with verified behavior and rerun affected tests after fixes. Verdict: approve with notes for the CLI-guarded scope; 211 staged-snapshot tests pass. Native OpenCode/Hermes remain operator-managed, not an enforced raw-consent boundary; Nikro's decision on native enforcement remains pending.
 
 ## 4. Knowledge status
 
@@ -64,8 +64,9 @@
   task 4.1 publication is implemented under that assumption. This does not
   approve model access to raw inputs or private storage.
   Task 7.4 remains open: exact locked-wheel notice and release-input review
-  still require evidence. Task 3.6 remains blocked on the native-curation
-  consent boundary; continue independent work and preserve uncommitted work.
+  still require evidence. The 3.6 review is complete for the CLI-guarded scope;
+  native-curation consent enforcement remains unresolved under the
+  operator-managed default. Continue independent work and preserve uncommitted work.
 - Start with the first unchecked task whose prerequisites are satisfied. Follow
   completion gates within a feature; the inbox and status milestones need not
   wait for model-assisted discovery. Read the spec, relevant code and tests, and

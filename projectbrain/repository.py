@@ -384,10 +384,13 @@ def check_capture(
     config = load_config(root)
     for source in sources:
         relative = safe_relative(source, "source")
-        resolve_within(root, root / relative)
-        reject_symlinks(root / relative)
+        target = root / relative
+        resolve_within(root, target)
+        reject_symlinks(target)
         if any(p in EXCLUDED or secret_name(p) for p in relative.parts):
             raise ProjectBrainError(f"unsafe evidence path: {source}")
+        if not target.is_file():
+            raise ProjectBrainError(f"capture source must be an existing regular file: {source}")
     return config
 
 

@@ -494,6 +494,7 @@ class PromptFlowTests(ProjectCase):
         prompts.capture_note(self.root)
         self.assertEqual(list((self.root / "knowledge/inbox").glob("capture-*.md")), [])
         self.assertIn("Approved <b>literal</b>\\u001b", self.output.getvalue())
+        self.write("README.md", "# Project\n")
         self.text.return_value.unsafe_ask.side_effect = ["Approved summary", "README.md", ""]
         self.confirm.return_value.unsafe_ask.return_value = True
         prompts.capture_note(self.root)

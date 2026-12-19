@@ -21,6 +21,8 @@ from projectbrain.errors import ProjectBrainError
 from projectbrain.inbox_journal import (
     MAX_JOURNAL_BYTES,
     MAX_JOURNAL_RECORDS,
+    MAX_RECORD_BYTES,
+    MAX_RECORD_METADATA_BYTES,
     MAX_TRANSITIONS,
     PRIVATE_JOURNAL_FILE,
     PRIVATE_JOURNAL_LOCK,
@@ -433,6 +435,212 @@ class LifecycleTests(JournalCase):
         self.assertNotIn(SENTINEL, self.journal_bytes().decode("utf-8"))
         self.assert_content_free(forged_result)
 
+    def test_malformed_receipt_keeps_legacy_filename_identity(self) -> None:
+        relative = (
+            "knowledge/inbox/capture-deadbeef-0000-4000-8000-000000000000.md"
+        )
+        expected_id = "capture-deadbeef-0000-4000-8000-000000000000"
+        target = self.write(
+            relative,
+            "---\nid: capture-deadbeef-0000-4000-8000-000000000000\n"
+            f"title: {SENTINEL}\ntype: capture\ntype: duplicate\n---\n"
+            f"{SENTINEL} body\n",
+        )
+        item = next(
+            record for record in classify_inbox(self.root, Config()).inputs
+            if record.path == relative
+        )
+        self.assertEqual(item.kind, "receipt")
+        self.assertEqual(item.status, "blocked")
+        self.assertEqual(item.reason, "malformed receipt metadata")
+        self.assertIsNone(item.input_id)
+        expected_digest = hashlib.sha256(target.read_bytes()).hexdigest()
+
+        result = journal_input(self.root, item)
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.state, "blocked")
+        self.assertEqual(result.reason, "malformed receipt metadata")
+        self.assertEqual(result.input_id, expected_id)
+        self.assertEqual(result.digest, expected_digest)
+        record = self.record(expected_id, expected_digest)
+        self.assertEqual(record.input_id, expected_id)
+        self.assertEqual(record.path, relative)
+        self.assertEqual(record.kind, "receipt")
+        self.assertEqual(record.size, len(target.read_bytes()))
+        self.assertEqual(record.transitions, ("blocked",))
+        self.assert_content_free(result)
+        self.assertNotIn(SENTINEL, self.journal_bytes().decode("utf-8"))
+
+        repeated = journal_input(self.root, item)
+        self.assertTrue(repeated.ok, repeated)
+        self.assertFalse(repeated.changed)
+        self.assertEqual(repeated.input_id, expected_id)
+        self.assertEqual(len(journal_records(self.root)), 1)
+
+    def test_blocked_identity_fallback_is_safe_and_kind_specific(self) -> None:
+        relative = "knowledge/inbox/malformed.md"
+        self.write(
+            relative,
+            "---\nid: capture-deadbeef-0000-4000-8000-000000000010\n"
+            f"title: {SENTINEL}\ntype: capture\ntype: duplicate\n---\n"
+            f"{SENTINEL} body\n",
+        )
+        item = next(
+            record for record in classify_inbox(self.root, Config()).inputs
+            if record.path == relative
+        )
+        self.assertEqual(item.kind, "receipt")
+        self.assertEqual(item.status, "blocked")
+        self.assertIsNone(item.input_id)
+        expected_receipt_id = (
+            "receipt-"
+            + hashlib.sha256(relative.encode("utf-8")).hexdigest()[:32]
+        )
+        self.assertNotEqual(expected_receipt_id, raw_input_id(relative))
+        result = journal_input(self.root, item)
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.input_id, expected_receipt_id)
+        self.assertFalse(result.input_id.startswith("raw-"))
+        self.assertTrue(self.record(expected_receipt_id, item.digest))
+        self.assert_content_free(result)
+
+        raw_relative = "knowledge/inbox/raw-fallback.txt"
+        raw = InboxInput(
+            raw_relative, "raw", "blocked", None, None, "unreadable input"
+        )
+        raw_result = journal_input(self.root, raw)
+        self.assertTrue(raw_result.ok, raw_result)
+        self.assertEqual(raw_result.input_id, raw_input_id(raw_relative))
+        self.assertTrue(self.record(raw_input_id(raw_relative), None))
+        self.assertEqual(len(journal_records(self.root)), 2)
+
+    def test_oversized_and_symlinked_receipts_keep_legacy_identity(self) -> None:
+        outside = self.base / "outside-secret.md"
+        outside.write_text(SENTINEL + " outside\n", encoding="utf-8")
+        symlink_rel = (
+            "knowledge/inbox/capture-deadbeef-0000-4000-8000-000000000002.md"
+        )
+        symlink_path = self.root / symlink_rel
+        symlink_path.parent.mkdir(parents=True, exist_ok=True)
+        symlink_path.symlink_to(outside)
+
+        oversized_rel = (
+            "knowledge/inbox/capture-deadbeef-0000-4000-8000-000000000003.md"
+        )
+        oversized_size = ingestion.MAX_INPUT_BYTES + 23
+        self.write_bytes(oversized_rel, b"a" * oversized_size)
+
+        scan = classify_inbox(self.root, Config())
+        items = {record.path: record for record in scan.inputs}
+        symlink_item = items[symlink_rel]
+        self.assertEqual(symlink_item.kind, "receipt")
+        self.assertEqual(symlink_item.status, "blocked")
+        self.assertEqual(symlink_item.reason, "symlinked input")
+        self.assertIsNone(symlink_item.input_id)
+        oversized_item = items[oversized_rel]
+        self.assertEqual(oversized_item.kind, "receipt")
+        self.assertEqual(oversized_item.status, "blocked")
+        self.assertEqual(oversized_item.reason, "oversized input")
+        self.assertIsNone(oversized_item.input_id)
+
+        symlink_id = (
+            "capture-deadbeef-0000-4000-8000-000000000002"
+        )
+        symlink_result = journal_input(self.root, symlink_item)
+        self.assertTrue(symlink_result.ok, symlink_result)
+        self.assertEqual(symlink_result.input_id, symlink_id)
+        self.assertEqual(symlink_result.reason, "symlinked input")
+        self.assertTrue(self.record(symlink_id, None))
+        self.assert_content_free(symlink_result)
+
+        oversized_id = (
+            "capture-deadbeef-0000-4000-8000-000000000003"
+        )
+        oversized_result = journal_input(self.root, oversized_item)
+        self.assertTrue(oversized_result.ok, oversized_result)
+        self.assertEqual(oversized_result.input_id, oversized_id)
+        self.assertEqual(oversized_result.reason, "oversized input")
+        oversized_record = self.record(oversized_id, None)
+        self.assertEqual(oversized_record.size, oversized_size)
+        self.assert_content_free(oversized_result)
+        self.assertEqual(outside.read_text(encoding="utf-8"), SENTINEL + " outside\n")
+        self.assertTrue(symlink_path.is_symlink())
+        self.assertNotIn(SENTINEL, self.journal_bytes().decode("utf-8"))
+
+    def test_oversized_blocked_item_records_truthful_metadata_only(self) -> None:
+        relative = "knowledge/inbox/oversized.txt"
+        oversized_size = ingestion.MAX_INPUT_BYTES + 17
+        target = self.write_bytes(relative, b"a" * oversized_size)
+        item = next(
+            record for record in classify_inbox(self.root, Config()).inputs
+            if record.path == relative
+        )
+        self.assertEqual(item.status, "blocked")
+        self.assertEqual(item.reason, "oversized input")
+        self.assertIsNone(item.digest)
+        self.assertEqual(item.input_id, raw_input_id(relative))
+        assert item.size is not None and item.size > MAX_RECORD_BYTES
+
+        result = journal_input(self.root, item)
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.state, "blocked")
+        self.assertEqual(result.reason, "oversized input")
+        self.assertEqual(result.input_id, raw_input_id(relative))
+        record = self.record(raw_input_id(relative), None)
+        self.assertEqual(record.size, oversized_size)
+        self.assertGreater(record.size, MAX_RECORD_BYTES)
+        self.assert_content_free(result)
+        journal_data = self.journal_bytes()
+        self.assertLess(len(journal_data), 4096)
+        self.assertNotIn(b"a" * 32, journal_data)
+        self.assertTrue(target.exists())
+
+        repeated = journal_input(self.root, item)
+        self.assertTrue(repeated.ok, repeated)
+        self.assertFalse(repeated.changed)
+        self.assertEqual(len(journal_records(self.root)), 1)
+
+        pending = InboxInput(
+            "knowledge/inbox/large-pending.txt", "raw", "pending",
+            raw_input_id("knowledge/inbox/large-pending.txt"),
+            hashlib.sha256(b"x").hexdigest(), "", MAX_RECORD_BYTES + 1,
+        )
+        rejected = journal_input(self.root, pending)
+        self.assertFalse(rejected.ok)
+        self.assertEqual(rejected.reason, "input size is invalid")
+        self.assertEqual(len(journal_records(self.root)), 1)
+
+    def test_blocked_size_metadata_accepts_safe_integers_and_rejects_extremes(
+        self,
+    ) -> None:
+        relative = "knowledge/inbox/sized-blocked.txt"
+        at_cap = InboxInput(
+            relative, "raw", "blocked", raw_input_id(relative), None,
+            "blocked input", MAX_RECORD_METADATA_BYTES,
+        )
+        accepted = journal_input(self.root, at_cap)
+        self.assertTrue(accepted.ok, accepted)
+        record = self.record(raw_input_id(relative), None)
+        self.assertEqual(record.size, MAX_RECORD_METADATA_BYTES)
+
+        for index, size in enumerate((
+            MAX_RECORD_METADATA_BYTES + 1,
+            10**100,
+            -1,
+            True,
+            "10",
+            1.5,
+        )):
+            invalid = InboxInput(
+                f"knowledge/inbox/bad-size-{index}.txt", "raw", "blocked",
+                raw_input_id(f"knowledge/inbox/bad-size-{index}.txt"), None,
+                "blocked input", size,  # type: ignore[arg-type]
+            )
+            result = journal_input(self.root, invalid)
+            self.assertFalse(result.ok, size)
+            self.assertEqual(result.reason, "input size is invalid")
+        self.assertEqual(len(journal_records(self.root)), 1)
+
     def test_invalid_inputs_and_versions_fail_closed_without_side_effects(self) -> None:
         readme = self.write("README.md", SENTINEL + "\n")
         data = readme.read_bytes()
@@ -457,11 +665,16 @@ class LifecycleTests(JournalCase):
         self.assertIn("unsupported file type", result.reason)
         self.assertFalse((self.root / PRIVATE_DIR).exists())
 
-        no_id = InboxInput(
-            "knowledge/inbox/missing.txt", "raw", "blocked", None, None,
+        bad_id = InboxInput(
+            "knowledge/inbox/missing.txt", "raw", "blocked", "bad id", None,
             "unreadable input",
         )
-        self.assertFalse(journal_input(self.root, no_id).ok)
+        self.assertFalse(journal_input(self.root, bad_id).ok)
+        pending_no_id = InboxInput(
+            "knowledge/inbox/missing.txt", "raw", "pending", None,
+            hashlib.sha256(b"x").hexdigest(), "", 1,
+        )
+        self.assertFalse(journal_input(self.root, pending_no_id).ok)
 
         _, item, _ = self.staged_item()
         assert item.input_id is not None and item.digest is not None
@@ -871,7 +1084,7 @@ class ArchiveSafetyTests(JournalCase):
         self.write(".gitignore", ".projectbrain-private/\n")
         outside = self.write("outside-journal.json", "OUTSIDE-JOURNAL-SENTINEL\n")
         journal_path = self.root / PRIVATE_JOURNAL_FILE
-        journal_path.parent.mkdir(parents=True, exist_ok=True)
+        self.private_dir(str(Path(PRIVATE_JOURNAL_FILE).parent))
         journal_path.symlink_to(outside)
         symlinked = journal_input(self.root, item, staged=staged)
         self.assertFalse(symlinked.ok)
@@ -881,7 +1094,7 @@ class ArchiveSafetyTests(JournalCase):
         )
         journal_path.unlink()
 
-        journal_path.write_text("{not-json", encoding="utf-8")
+        self.private_file(PRIVATE_JOURNAL_FILE, b"{not-json")
         malformed = journal_input(self.root, item, staged=staged)
         self.assertFalse(malformed.ok)
         self.assertIn("malformed", malformed.reason)
@@ -2050,6 +2263,139 @@ class JournalLimitTests(JournalCase):
                     "inbox journal unavailable: journal is malformed",
                 )
                 self.assertNotIn(SENTINEL, str(failure.exception))
+
+    def test_blocked_size_cap_is_exact_and_pending_size_stays_bounded(self) -> None:
+        blocked = self.blocked_record(0)
+        blocked["size"] = MAX_RECORD_METADATA_BYTES
+        self.write_journal(self.journal_payload([blocked]))
+        records = journal_records_readonly(self.root)
+        self.assertEqual(records[0].size, MAX_RECORD_METADATA_BYTES)
+
+        for index, size in enumerate((
+            MAX_RECORD_METADATA_BYTES + 1,
+            10**100,
+            -1,
+            True,
+        )):
+            invalid = self.blocked_record(index)
+            invalid["size"] = size
+            self.write_journal(self.journal_payload([invalid]))
+            with self.subTest(size=size):
+                with self.assertRaises(ProjectBrainError) as failure:
+                    journal_records_readonly(self.root)
+                self.assertIn("journal is malformed", str(failure.exception))
+
+        pending = self.transition_record(2)
+        pending["state"] = "processing"
+        pending["transitions"] = ["pending", "processing"]
+        pending["reason"] = ""
+        pending["size"] = MAX_RECORD_BYTES + 1
+        self.write_journal(self.journal_payload([pending]))
+        with self.assertRaises(ProjectBrainError) as failure:
+            journal_records_readonly(self.root)
+        self.assertIn("journal is malformed", str(failure.exception))
+
+
+class JournalPrivateModeTests(JournalCase):
+    def test_journal_refuses_a_non_private_directory_and_leaves_it_unchanged(
+        self,
+    ) -> None:
+        private_root = self.root / PRIVATE_DIR
+        private_root.mkdir()
+        os.chmod(private_root, 0o755)
+        _, item = self.make_item()
+
+        result = journal_input(self.root, item)
+        self.assertFalse(result.ok)
+        self.assertIn("not private", result.reason)
+        self.assertEqual(stat.S_IMODE(private_root.stat().st_mode), 0o755)
+        self.assertFalse((self.root / PRIVATE_JOURNAL_FILE).exists())
+        self.assertFalse((self.root / PRIVATE_JOURNAL_LOCK).exists())
+
+        with self.assertRaises(ProjectBrainError) as failure:
+            journal_records_readonly(self.root)
+        self.assertIn("not private", str(failure.exception))
+        self.assertEqual(stat.S_IMODE(private_root.stat().st_mode), 0o755)
+
+    def test_journal_refuses_a_non_private_inbox_directory(self) -> None:
+        self.private_dir(PRIVATE_DIR)
+        inbox = self.root / Path(PRIVATE_JOURNAL_FILE).parent
+        inbox.mkdir()
+        os.chmod(inbox, 0o755)
+        _, item = self.make_item()
+
+        result = journal_input(self.root, item)
+        self.assertFalse(result.ok)
+        self.assertIn("not private", result.reason)
+        self.assertEqual(stat.S_IMODE(inbox.stat().st_mode), 0o755)
+        self.assertFalse((self.root / PRIVATE_JOURNAL_FILE).exists())
+        self.assertFalse((self.root / PRIVATE_JOURNAL_LOCK).exists())
+
+        with self.assertRaises(ProjectBrainError) as failure:
+            journal_records_readonly(self.root)
+        self.assertIn("not private", str(failure.exception))
+        self.assertEqual(stat.S_IMODE(inbox.stat().st_mode), 0o755)
+
+    def test_journal_file_and_lock_modes_are_enforced_on_read_and_write(
+        self,
+    ) -> None:
+        _path, first, _staged = self.journal_pending(
+            "knowledge/inbox/first.txt", "first\n"
+        )
+        journal = self.root / PRIVATE_JOURNAL_FILE
+        lock = self.root / PRIVATE_JOURNAL_LOCK
+        before = journal.read_bytes()
+
+        os.chmod(journal, 0o644)
+        with self.assertRaises(ProjectBrainError) as failure:
+            journal_records_readonly(self.root)
+        self.assertIn("not private", str(failure.exception))
+        self.assertEqual(stat.S_IMODE(journal.stat().st_mode), 0o644)
+        self.assertEqual(journal.read_bytes(), before)
+
+        _, second = self.make_item("knowledge/inbox/second.txt", "second\n")
+        blocked = journal_input(self.root, second)
+        self.assertFalse(blocked.ok)
+        self.assertIn("not private", blocked.reason)
+        self.assertEqual(stat.S_IMODE(journal.stat().st_mode), 0o644)
+        self.assertEqual(journal.read_bytes(), before)
+
+        os.chmod(journal, 0o600)
+        os.chmod(lock, 0o644)
+        locked = journal_input(self.root, second)
+        self.assertFalse(locked.ok)
+        self.assertIn("journal lock is not private", locked.reason)
+        self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o644)
+        self.assertEqual(journal.read_bytes(), before)
+
+        os.chmod(lock, 0o600)
+        records = journal_records(self.root)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].input_id, first.input_id)
+
+    def test_journal_read_refuses_a_file_widened_during_the_read(self) -> None:
+        _path, _item, _staged = self.journal_pending()
+        journal = self.root / PRIVATE_JOURNAL_FILE
+        before = journal.read_bytes()
+        real_read_fd = ingestion._read_fd
+
+        def widen_during_read(fd: int, max_bytes: int) -> bytes:
+            data = real_read_fd(fd, max_bytes)
+            if _stack_contains("_read_journal"):
+                os.chmod(journal, 0o644)
+            return data
+
+        with (
+            patch(
+                "projectbrain.ingestion._read_fd", side_effect=widen_during_read
+            ),
+            self.assertRaises(ProjectBrainError) as failure,
+        ):
+            journal_records_readonly(self.root)
+        self.assertIn("not private", str(failure.exception))
+        self.assertEqual(stat.S_IMODE(journal.stat().st_mode), 0o644)
+        self.assertEqual(journal.read_bytes(), before)
+
 
 class ReadOnlyReaderTests(JournalCase):
     """The reader checks the worktree root the way the writer does."""

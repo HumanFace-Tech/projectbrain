@@ -67,6 +67,7 @@ __all__ = [
     "MAX_JOURNAL_BYTES",
     "MAX_JOURNAL_RECORDS",
     "MAX_RECORD_BYTES",
+    "MAX_RECORD_METADATA_BYTES",
     "MAX_TRANSITIONS",
     "PRIVATE_JOURNAL_FILE",
     "PRIVATE_JOURNAL_LOCK",
@@ -91,6 +92,7 @@ MAX_JOURNAL_RECORDS = 5000
 MAX_JOURNAL_BYTES = 1_000_000
 MAX_TRANSITIONS = 64
 MAX_RECORD_BYTES = 1_000_000
+MAX_RECORD_METADATA_BYTES = (1 << 63) - 1
 STATES = (
     "pending",
     "blocked",
@@ -322,6 +324,9 @@ def _journal_session(
     lock_parts = ingestion._private_parts(PRIVATE_JOURNAL_LOCK)
     if inbox_parts is None or journal_parts is None or lock_parts is None:
         raise _BlockedError("journal path is not contained")
+    mode_error = ingestion.private_directory_error(worktree, inbox_parts)
+    if mode_error:
+        raise _BlockedError(mode_error)
     _journal_git_check(worktree)
     parent_fd, identities, chain_error = ingestion._walk_chain(
         worktree, inbox_parts, create=True
@@ -335,6 +340,9 @@ def _journal_session(
         )
         if not ok:
             raise _BlockedError(reason)
+        mode_error = ingestion.private_directory_error(worktree, inbox_parts)
+        if mode_error:
+            raise _BlockedError(mode_error)
         try:
             lock_fd = os.open(
                 lock_parts[-1],
@@ -352,6 +360,8 @@ def _journal_session(
             info = os.fstat(lock_fd)
             if not stat_module.S_ISREG(info.st_mode):
                 raise _BlockedError("journal lock is not a regular file")
+            if stat_module.S_IMODE(info.st_mode) & ingestion._PRIVATE_MODE_MASK:
+                raise _BlockedError("journal lock is not private")
             os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
         except _BlockedError:
@@ -363,6 +373,9 @@ def _journal_session(
         )
         if not ok:
             raise _BlockedError(reason)
+        mode_error = ingestion.private_directory_error(worktree, inbox_parts)
+        if mode_error:
+            raise _BlockedError(mode_error)
         _journal_git_check(worktree)
         records = _read_journal(parent_fd, journal_parts[-1])
         yield worktree, parent_fd, records
@@ -383,29 +396,23 @@ def _journal_session(
 
 
 def _read_journal(parent_fd: int, name: str) -> list[JournalRecord]:
-    try:
-        fd = os.open(
-            name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent_fd
-        )
-    except FileNotFoundError:
+    data, _identity, read_error = ingestion._read_private_entry(
+        parent_fd, name, MAX_JOURNAL_BYTES
+    )
+    if read_error == "missing input":
         return []
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise _BlockedError("journal path is a symlink") from None
-        raise _BlockedError("journal is unavailable") from None
-    try:
-        info = os.fstat(fd)
-        if not stat_module.S_ISREG(info.st_mode):
-            raise _BlockedError("journal is not a regular file")
-        if info.st_size > MAX_JOURNAL_BYTES:
-            raise _BlockedError("journal is too large")
-        data = ingestion._read_fd(fd, MAX_JOURNAL_BYTES)
-    except _BlockedError:
-        raise
-    except OSError:
-        raise _BlockedError("journal is unreadable") from None
-    finally:
-        os.close(fd)
+    if read_error == "symlinked input":
+        raise _BlockedError("journal path is a symlink")
+    if read_error == "not private":
+        raise _BlockedError("journal is not private")
+    if read_error == "unsupported file type":
+        raise _BlockedError("journal is not a regular file")
+    if read_error == "oversized input":
+        raise _BlockedError("journal is too large")
+    if read_error == "changed entry":
+        raise _BlockedError("journal changed during read")
+    if read_error or data is None:
+        raise _BlockedError("journal is unreadable")
     if len(data) > MAX_JOURNAL_BYTES:
         raise _BlockedError("journal is too large")
     return _parse_journal(data)
@@ -468,10 +475,14 @@ def _parse_record(entry: object) -> JournalRecord:
         safe_relative(path, "input")
     except ProjectBrainError:
         raise _BlockedError("journal is malformed") from None
-    if size is not None and (
-        type(size) is not int or size < 0 or size > MAX_RECORD_BYTES
-    ):
-        raise _BlockedError("journal is malformed")
+    if size is not None:
+        limit = (
+            MAX_RECORD_METADATA_BYTES
+            if state == "blocked"
+            else MAX_RECORD_BYTES
+        )
+        if type(size) is not int or size < 0 or size > limit:
+            raise _BlockedError("journal is malformed")
     if not isinstance(reason, str):
         raise _BlockedError("journal is malformed")
     if state == "blocked":
@@ -755,6 +766,22 @@ def _verify_staged_record(
     return "", identity
 
 
+def _input_identity(item: InboxInput) -> str | None:
+    if item.input_id is not None:
+        return item.input_id
+    if item.status != "blocked" or not isinstance(item.path, str):
+        return None
+    if item.kind == "raw":
+        return ingestion.raw_input_id(item.path)
+    if item.kind == "receipt":
+        legacy_id = Path(item.path).stem
+        if ingestion.RECEIPT_ID.fullmatch(legacy_id):
+            return legacy_id
+        digest = hashlib.sha256(os.fsencode(item.path)).hexdigest()
+        return f"receipt-{digest[:32]}"
+    return None
+
+
 def _validate_inbox_input(item: object) -> JournalRecord:
     if not isinstance(item, InboxInput):
         raise _BlockedError("not an inbox input")
@@ -762,7 +789,8 @@ def _validate_inbox_input(item: object) -> JournalRecord:
         raise _BlockedError("unsupported input kind")
     if item.status not in {"pending", "blocked"}:
         raise _BlockedError("input is not pending or blocked")
-    if not _valid_input_id(item.input_id):
+    input_id = _input_identity(item)
+    if not _valid_input_id(input_id):
         raise _BlockedError("input identity is unavailable")
     if item.status == "pending" and not _valid_digest(item.digest):
         raise _BlockedError("input digest is unavailable")
@@ -772,10 +800,15 @@ def _validate_inbox_input(item: object) -> JournalRecord:
         safe_relative(item.path, "input")
     except ProjectBrainError:
         raise _BlockedError("input path is unsafe") from None
-    if item.size is not None and (
-        type(item.size) is not int or item.size < 0 or item.size > MAX_RECORD_BYTES
-    ):
-        raise _BlockedError("input size is invalid")
+    size = item.size
+    if size is not None:
+        limit = (
+            MAX_RECORD_METADATA_BYTES
+            if item.status == "blocked"
+            else MAX_RECORD_BYTES
+        )
+        if type(size) is not int or size < 0 or size > limit:
+            raise _BlockedError("input size is invalid")
     if item.status == "blocked":
         reason = item.reason if item.reason in _BLOCKED_REASONS else "blocked input"
         state = "blocked"
@@ -783,11 +816,11 @@ def _validate_inbox_input(item: object) -> JournalRecord:
         reason = ""
         state = "pending"
     return JournalRecord(
-        item.input_id,
+        input_id,
         item.digest,
         item.path,
         item.kind,
-        item.size,
+        size,
         state,
         reason,
         None,
@@ -830,7 +863,7 @@ def journal_input(
     staged: StagingResult | None = None,
 ) -> JournalResult:
     """Persist one observed input version before processing."""
-    base_id = item.input_id if isinstance(item, InboxInput) else None
+    base_id = _input_identity(item) if isinstance(item, InboxInput) else None
     base_digest = item.digest if isinstance(item, InboxInput) else None
     try:
         candidate = _validate_inbox_input(item)
@@ -1563,6 +1596,9 @@ def journal_records_readonly(root: Path) -> tuple[JournalRecord, ...]:
         if journal_parts is None:
             raise _BlockedError("journal path is not contained")
         parent_parts = journal_parts[:-1]
+        mode_error = ingestion.private_directory_error(worktree, parent_parts)
+        if mode_error:
+            raise _BlockedError(mode_error)
         parent_fd, identities, chain_error = ingestion._walk_chain(
             worktree, parent_parts, create=False
         )
@@ -1576,6 +1612,9 @@ def journal_records_readonly(root: Path) -> tuple[JournalRecord, ...]:
             )
             if not ok:
                 raise _BlockedError(reason)
+            mode_error = ingestion.private_directory_error(worktree, parent_parts)
+            if mode_error:
+                raise _BlockedError(mode_error)
             records = _read_journal(parent_fd, journal_parts[-1])
         finally:
             os.close(parent_fd)

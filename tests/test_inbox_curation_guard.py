@@ -194,13 +194,23 @@ class JournalAwareSelectionTests(GuardCase):
 
     def test_unreadable_journal_fails_closed(self) -> None:
         self.receipt()
-        self.write(PRIVATE_JOURNAL_FILE, "{not-json")
+        journal = self.root / PRIVATE_JOURNAL_FILE
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        for path in (journal.parent, *journal.parent.parents):
+            if path == self.root:
+                break
+            os.chmod(path, 0o700)
+        journal.write_text("{not-json", encoding="utf-8")
+        os.chmod(journal, 0o600)
 
         with self.assertRaises(ProjectBrainError) as failure:
             pending_inbox(self.root, Config())
-        self.assertIn("inbox journal unavailable", str(failure.exception))
+        self.assertIn(
+            "inbox journal unavailable: journal is malformed",
+            str(failure.exception),
+        )
         self.assertEqual(
-            (self.root / PRIVATE_JOURNAL_FILE).read_text(encoding="utf-8"),
+            journal.read_text(encoding="utf-8"),
             "{not-json",
         )
 

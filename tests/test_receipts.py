@@ -126,10 +126,15 @@ class ReceiptTests(ReceiptCase):
 
     def test_invalid_capture_fields_are_rejected_without_writing(self) -> None:
         self.write(".env", "SECRET=1\n")
+        self.write("docs/design.md", "# Design\n")
+        (self.root / "docs/link.md").symlink_to("design.md")
         cases = (
             (" ", []),
             ("Summary", ["../outside"]),
             ("Summary", [".env"]),
+            ("Summary", ["docs/missing.md"]),
+            ("Summary", ["docs"]),
+            ("Summary", ["docs/link.md"]),
         )
         for summary, sources in cases:
             with self.subTest(summary=summary, sources=sources), \

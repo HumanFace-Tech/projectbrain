@@ -50,6 +50,17 @@ class JournalCliCase(unittest.TestCase):
         target.write_text(text, encoding="utf-8")
         return target
 
+    def write_private(self, relative: str, text: str) -> Path:
+        target = self.root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        for path in (target.parent, *target.parent.parents):
+            if path == self.root:
+                break
+            os.chmod(path, 0o700)
+        target.write_text(text, encoding="utf-8")
+        os.chmod(target, 0o600)
+        return target
+
     def cli(self, *args: str) -> tuple[int, str, str]:
         out = io.StringIO()
         err = io.StringIO()
@@ -226,6 +237,53 @@ class LifecycleTests(JournalCliCase):
         self.assertNotIn(SENTINEL, json.dumps(recorded))
         self.assertTrue(target.exists())
 
+    def test_blocked_malformed_receipt_and_oversized_input_are_recorded(
+        self,
+    ) -> None:
+        self.init()
+        malformed_rel = (
+            "knowledge/inbox/capture-deadbeef-0000-4000-8000-000000000000.md"
+        )
+        self.write(
+            malformed_rel,
+            "---\nid: capture-deadbeef-0000-4000-8000-000000000000\n"
+            f"title: {SENTINEL}\ntype: capture\ntype: duplicate\n---\n"
+            f"{SENTINEL} body\n",
+        )
+        code, recorded, err = self.json_cli(
+            "journal", "record", malformed_rel
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(recorded["state"], "blocked")
+        self.assertEqual(recorded["reason"], "malformed receipt metadata")
+        self.assertEqual(
+            recorded["input_id"],
+            "capture-deadbeef-0000-4000-8000-000000000000",
+        )
+        self.assertNotIn(SENTINEL, json.dumps(recorded))
+        self.assertNotIn(SENTINEL, err)
+
+        oversized_rel = "knowledge/inbox/large.txt"
+        target = self.root / oversized_rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"a" * (1_000_000 + 5))
+        code, recorded, err = self.json_cli(
+            "journal", "record", oversized_rel
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(recorded["state"], "blocked")
+        self.assertEqual(recorded["reason"], "oversized input")
+        self.assertNotIn(SENTINEL, json.dumps(recorded))
+        self.assertNotIn(SENTINEL, err)
+
+        listed = self.records()
+        self.assertEqual(len(listed), 2)
+        sizes = {entry["path"]: entry["size"] for entry in listed}
+        self.assertEqual(sizes[oversized_rel], 1_000_005)
+        journal = self.root / PRIVATE_JOURNAL_FILE
+        self.assertLessEqual(len(journal.read_bytes()), 1_000_000)
+        self.assertNotIn(b"a" * 32, journal.read_bytes())
+
 
 class ReadOnlyListTests(JournalCliCase):
     def test_list_creates_no_private_storage_and_no_lock(self) -> None:
@@ -251,9 +309,7 @@ class ReadOnlyListTests(JournalCliCase):
 
     def test_list_fails_closed_on_a_malformed_journal(self) -> None:
         self.init()
-        journal = self.root / PRIVATE_JOURNAL_FILE
-        journal.parent.mkdir(parents=True, exist_ok=True)
-        journal.write_text("{not-json", encoding="utf-8")
+        journal = self.write_private(PRIVATE_JOURNAL_FILE, "{not-json")
         before = self.git_status()
         code, out, err = self.cli("journal", "list")
         self.assertEqual(code, 1)
@@ -262,11 +318,8 @@ class ReadOnlyListTests(JournalCliCase):
         self.assertEqual(journal.read_text(encoding="utf-8"), "{not-json")
         self.assertEqual(self.git_status(), before)
 
-
     def test_list_returns_controlled_error_for_a_malformed_kind(self) -> None:
         self.init()
-        journal = self.root / PRIVATE_JOURNAL_FILE
-        journal.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "version": 1,
             "records": [{
@@ -282,13 +335,36 @@ class ReadOnlyListTests(JournalCliCase):
                 "transitions": ["blocked"],
             }],
         }
-        journal.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+        self.write_private(PRIVATE_JOURNAL_FILE, json.dumps(payload) + "\n")
         before = self.git_status()
         code, out, err = self.cli("journal", "list")
         self.assertEqual(code, 1)
         self.assertIn("inbox journal unavailable: journal is malformed", err)
         self.assertEqual(out, "")
         self.assertEqual(self.git_status(), before)
+
+    def test_list_refuses_a_non_private_journal_file_or_directory(self) -> None:
+        self.init()
+        self.drop()
+        self.stage()
+        journal = self.root / PRIVATE_JOURNAL_FILE
+        os.chmod(journal, 0o644)
+        code, out, err = self.cli("journal", "list")
+        self.assertEqual(code, 1)
+        self.assertIn("inbox journal unavailable", err)
+        self.assertIn("not private", err)
+        self.assertEqual(out, "")
+        self.assertEqual(os.stat(journal).st_mode & 0o777, 0o644)
+
+        os.chmod(journal, 0o600)
+        inbox = journal.parent
+        os.chmod(inbox, 0o755)
+        code, out, err = self.cli("journal", "list")
+        self.assertEqual(code, 1)
+        self.assertIn("inbox journal unavailable", err)
+        self.assertIn("not private", err)
+        self.assertEqual(out, "")
+        self.assertEqual(os.stat(inbox).st_mode & 0o777, 0o755)
 
 
 class ConsentTests(JournalCliCase):
