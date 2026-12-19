@@ -26,7 +26,7 @@
 
 ## Execution and handoff
 
-- The committed snapshot at `69592ab` passed 1,173 offline tests, Ruff, offline wheel lifecycle and strict OpenSpec validation in a disposable checkout with a synthetic Git baseline. `PB_REQUIRE_SANDBOX=1` was set but is not referenced by tracked code and does not establish that sandbox checks were required. This does not verify the deferred prototypes or complete the integration gate.
+- The committed snapshot at `02ccdc3` passed 1,715 offline tests with 18 skips, Ruff, offline wheel lifecycle and strict OpenSpec validation in a disposable checkout with an identical tree and synthetic Git baseline. This does not verify actual Claude routing or complete the integration gate.
 - Tasks 2.2–2.3 remain blocked: a written policy and fake executable do not establish that the actual Claude request uses the approved endpoint and model. The required runtime/egress decision is recorded in `BLOCKERS.md`; no production Claude dispatch is enabled.
 - Claude `--run --yes` can check an explicitly requested policy binding offline,
   including policy revalidation, but a match still refuses dispatch. This does
