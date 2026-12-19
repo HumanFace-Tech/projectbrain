@@ -28,6 +28,7 @@ An operator performed a local OpenCode install and a noninteractive CLI agent qu
 | Obsidian collection or Git synchronization bridge | Not implemented. | Authorization boundaries, concurrent edit and delete recovery, path mapping, provenance, offline recovery, and tested round trips without lost edits. |
 | Existing Git sync tools such as LiveSync or Easy Git | Research candidates only; not verified or deployed as Project Brain integrations. | Version-specific pilot covering trust boundaries, conflicts, publication, recovery, and multi-device behavior. |
 | Broader Markdown or semantic validation | Not implemented. `pb lint` checks a documented subset. | Defined supported syntax, authoritative parser behavior, coverage reporting, and evidence that semantic review remains separate. |
+| Cross-project index and query over many repositories | Design note only, see [one pb, many projects](multi-project.md). No code. | Per-project privacy boundary, one source per fact, a bounded read scope for any fan-out, and a decision on who owns the index. |
 
 ## Design constraints for later work
 

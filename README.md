@@ -129,7 +129,7 @@ Use `python -m projectbrain <command> --help` for command-specific options. CLI 
 
 Project knowledge lives in the project's Git repository, by default under `knowledge/`. It should synthesize and link to existing sources rather than duplicate them. Cite source paths and relevant headings. Keep proposals, accepted decisions, observed code behavior, inference, history, and unresolved conflicts distinct. A model's output is a draft to review, not an authority.
 
-Read [architecture](docs/architecture.md), [curation](docs/curation.md), [configuration](docs/configuration.md), and [security](docs/security.md) before enabling unattended workflows. [Roadmap](docs/roadmap.md) and [research](docs/research.md) separate shipped behavior from future work.
+Read [architecture](docs/architecture.md), [curation](docs/curation.md), [configuration](docs/configuration.md), and [security](docs/security.md) before enabling unattended workflows. [Roadmap](docs/roadmap.md) and [research](docs/research.md) separate shipped behavior from future work. A design note on serving many projects from one `pb` is in [one pb, many projects](docs/multi-project.md); it is a proposal, not shipped behavior.
 
 For an opt-in synthetic evaluation of curator output, see [curator evaluation](docs/curator-evaluation.md). Its default mode prepares offline workspaces only; live runs require explicit opt-in and operator-controlled credentials and permissions.
 
