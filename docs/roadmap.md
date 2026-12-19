@@ -5,7 +5,7 @@ This page separates current behavior from possible future work. It is not a prom
 ## Available now
 
 - Python 3.11+ CLI with `install`, `init`, `configure`, `discover`, `status`, `capture`, `lint`, and `curate` commands.
-- Versioned shared skill and adapters for OpenCode and Hermes.
+- Versioned shared skill and adapters for OpenCode, Hermes, and Claude Code.
 - Explicit preview/consent, safe file creation, bounded discovery, lock-based single-project curation, and post-run deterministic lint.
 - Test coverage using temporary Git repositories, fake homes/executables, and a wheel lifecycle.
 
