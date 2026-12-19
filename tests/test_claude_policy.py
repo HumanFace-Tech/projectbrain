@@ -109,6 +109,51 @@ class ValidPolicyTests(PolicyCase):
         self.assertEqual(record.endpoint, "https://api.example.com/v1")
         self.assertEqual(record.project, "/tmp/synthetic-project")
 
+    def test_project_path_with_spaces_matches_scoped_and_unscoped(self) -> None:
+        project = self.base / "project with spaces" / "nested dir"
+        project.mkdir(parents=True)
+        scoped_path = self.write_json(policy_dict([{
+            "model": "claude-sonnet-4-5",
+            "provider": "anthropic",
+            "endpoint": "https://api.example.com/v1",
+            "project": str(project),
+        }]), "spaced-scoped.json")
+        policy = load_standing_policy(scoped_path)
+        request = RequestedBinding(
+            model="claude-sonnet-4-5",
+            provider="anthropic",
+            endpoint="https://api.example.com/v1",
+            project=str(project),
+        )
+        prepare_binding(policy, request).revalidate()
+
+        for other in (
+            str(self.base / "projectwith spaces"),
+            str(self.base / "project  with spaces"),
+        ):
+            with self.subTest(other=other):
+                self.assert_refused(
+                    prepare_binding,
+                    policy,
+                    RequestedBinding(
+                        model="claude-sonnet-4-5",
+                        provider="anthropic",
+                        endpoint="https://api.example.com/v1",
+                        project=other,
+                    ),
+                )
+        self.assert_refused(
+            RequestedBinding,
+            model="claude-sonnet-4-5",
+            provider="anthropic",
+            endpoint="https://api.example.com/v1",
+            project=str(project) + "/",
+        )
+
+        unscoped_path = self.write_json(policy_dict(), "spaced-unscoped.json")
+        unscoped = load_standing_policy(unscoped_path)
+        prepare_binding(unscoped, request).revalidate()
+
     def test_manifest_has_pins_and_binding_without_ready_flags(self) -> None:
         path = self.write_json(policy_dict())
         policy = load_standing_policy(path)
@@ -317,6 +362,157 @@ class InvalidInputTests(PolicyCase):
             mtime_ns=1,
             ctime_ns=1,
         )
+
+    def test_project_control_format_and_noncanonical_paths_are_refused(self) -> None:
+        bad_projects = [
+            "/tmp/project with spaces\t",
+            "/tmp/project\nwith spaces",
+            "/tmp/project\x00with spaces",
+            "/tmp/project\x7f with spaces",
+            "/tmp/project\u200bwith spaces",
+            "/tmp/project\u202ewith spaces",
+            "/tmp/project\ud800 with spaces",
+            "/tmp/project\u00a0with spaces",
+            "/tmp/project with spaces\\escape",
+            "/tmp/project with spaces*",
+            "/tmp/project with spaces/../escape",
+            "/tmp/./project with spaces",
+            "/tmp//project with spaces",
+            "/tmp/project with spaces/",
+            "relative/project with spaces",
+        ]
+        for index, project in enumerate(bad_projects):
+            with self.subTest(project=project):
+                self.assert_refused(
+                    PolicyRecord,
+                    model="claude-sonnet-4-5",
+                    provider="anthropic",
+                    endpoint="https://api.example.com/v1",
+                    project=project,
+                )
+                self.assert_refused(
+                    RequestedBinding,
+                    model="claude-sonnet-4-5",
+                    provider="anthropic",
+                    endpoint="https://api.example.com/v1",
+                    project=project,
+                )
+                path = self.write_json(
+                    {"version": 1, "records": [{
+                        "model": "claude-sonnet-4-5",
+                        "provider": "anthropic",
+                        "endpoint": "https://api.example.com/v1",
+                        "project": project,
+                    }]},
+                    f"bad-project-{index}.json",
+                )
+                self.assert_refused(load_standing_policy, path)
+
+    def test_missing_required_open_flags_are_refused_before_read(self) -> None:
+        path = self.write_json(policy_dict())
+        sentinel = object()
+        for name in ("O_NOFOLLOW", "O_DIRECTORY"):
+            with self.subTest(name=name):
+                original = getattr(os, name, sentinel)
+                if original is not sentinel:
+                    delattr(os, name)
+                try:
+                    with patch(
+                        "projectbrain.claude_policy.os.open",
+                        side_effect=AssertionError("opened"),
+                    ):
+                        message = self.assert_refused(load_standing_policy, path)
+                finally:
+                    if original is not sentinel:
+                        setattr(os, name, original)
+                self.assertEqual(
+                    message,
+                    "standing policy cannot be opened safely on this platform",
+                )
+
+    def test_unsupported_dir_fd_and_follow_capabilities_refuse_before_open(
+        self,
+    ) -> None:
+        path = self.write_json(policy_dict())
+        dir_fd = set(os.supports_dir_fd)
+        follow = set(os.supports_follow_symlinks)
+        cases = (
+            ("open-dir-fd", dir_fd - {os.open}, follow),
+            ("stat-dir-fd", dir_fd - {os.stat}, follow),
+            ("stat-follow-symlinks", dir_fd, follow - {os.stat}),
+            ("missing-support-sets", None, None),
+        )
+        for name, supported_dir_fd, supported_follow in cases:
+            with self.subTest(name=name):
+                with (
+                    patch.object(os, "supports_dir_fd", supported_dir_fd),
+                    patch.object(
+                        os, "supports_follow_symlinks", supported_follow
+                    ),
+                    patch(
+                        "projectbrain.claude_policy.os.open",
+                        side_effect=AssertionError("opened"),
+                    ),
+                ):
+                    message = self.assert_refused(load_standing_policy, path)
+                self.assertEqual(
+                    message,
+                    "standing policy cannot be opened safely on this platform",
+                )
+
+    def test_not_implemented_open_and_stat_errors_are_translated(self) -> None:
+        detail = "synthetic-platform-detail"
+        expected = "standing policy cannot be opened safely on this platform"
+        path = self.write_json(policy_dict())
+        real_open = os.open
+
+        with patch(
+            "projectbrain.claude_policy.os.open",
+            side_effect=NotImplementedError(detail),
+        ) as open_mock:
+            message = self.assert_refused(load_standing_policy, path)
+        open_mock.assert_called_once()
+        self.assertEqual(message, expected)
+        self.assertNotIn(detail, message)
+
+        nested = self.base / "nested with spaces"
+        nested.mkdir()
+        nested_path = self.write_json(
+            policy_dict(), "nested with spaces/policy.json"
+        )
+
+        def fail_child(name: object, *args: object, **kwargs: object) -> int:
+            if name == nested.name:
+                raise NotImplementedError(detail)
+            return real_open(name, *args, **kwargs)
+
+        with patch(
+            "projectbrain.claude_policy.os.open", side_effect=fail_child
+        ):
+            message = self.assert_refused(load_standing_policy, nested_path)
+        self.assertEqual(message, expected)
+        self.assertNotIn(detail, message)
+
+        def fail_file(name: object, *args: object, **kwargs: object) -> int:
+            if name == path.name:
+                raise NotImplementedError(detail)
+            return real_open(name, *args, **kwargs)
+
+        with patch(
+            "projectbrain.claude_policy.os.open", side_effect=fail_file
+        ):
+            message = self.assert_refused(load_standing_policy, path)
+        self.assertEqual(message, expected)
+        self.assertNotIn(detail, message)
+
+        with patch(
+            "projectbrain.claude_policy.os.stat",
+            side_effect=NotImplementedError(detail),
+        ) as stat_mock:
+            message = self.assert_refused(load_standing_policy, path)
+        stat_mock.assert_called_once()
+        self.assertEqual(message, expected)
+        self.assertNotIn(detail, message)
 
     def test_unknown_missing_and_duplicate_schema_fields_are_refused(self) -> None:
         base = policy_dict()

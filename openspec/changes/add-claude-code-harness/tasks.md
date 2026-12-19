@@ -26,6 +26,14 @@
 
 ## Execution and handoff
 
+- Offline policy refusals and the consent/permissions review were rerun with
+  136 affected tests. The review found and fixed rejection of project paths
+  containing spaces and unsafe fallback when required filesystem capabilities
+  are unavailable. This is partial evidence for 2.2 and 2.6; actual
+  model/destination binding and guarded Claude execution remain unverified.
+- A disposable snapshot of `d496f89` plus the four policy-fix files passed
+  1,723 tests with 18 skips, Ruff, both strict change validations, and offline
+  wheel lifecycle. The handoff update itself was not in that snapshot.
 - The committed snapshot at `02ccdc3` passed 1,715 offline tests with 18 skips, Ruff, offline wheel lifecycle and strict OpenSpec validation in a disposable checkout with an identical tree and synthetic Git baseline. This does not verify actual Claude routing or complete the integration gate.
 - Tasks 2.2–2.3 remain blocked: a written policy and fake executable do not establish that the actual Claude request uses the approved endpoint and model. The required runtime/egress decision is recorded in `BLOCKERS.md`; no production Claude dispatch is enabled.
 - Claude `--run --yes` can check an explicitly requested policy binding offline,

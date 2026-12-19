@@ -89,6 +89,9 @@ MAX_PROJECT_LENGTH = 4_096
 SUPPORTED_SUFFIXES = frozenset({".json", ".toml"})
 
 _READ_CHUNK = 65_536
+_PLATFORM_ERROR = "standing policy cannot be opened safely on this platform"
+_OPEN = os.open
+_STAT = os.stat
 _TOP_LEVEL_FIELDS = frozenset({"version", "records"})
 _RECORD_FIELDS = frozenset({"model", "provider", "endpoint", "project"})
 _REQUIRED_RECORD_FIELDS = frozenset({"model", "provider", "endpoint"})
@@ -160,8 +163,20 @@ def _validate_provider(value: object) -> str:
     return text
 
 
+def _check_project_text(value: object) -> str:
+    if type(value) is not str or not value or len(value) > MAX_PROJECT_LENGTH:
+        raise ClaudePolicyError("standing policy project is invalid")
+    if (
+        control_format_characters(value)
+        or _has_surrogate(value)
+        or any(char.isspace() and char != " " for char in value)
+    ):
+        raise ClaudePolicyError("standing policy project is invalid")
+    return value
+
+
 def _validate_project(value: object) -> str:
-    text = _check_text(value, MAX_PROJECT_LENGTH, "standing policy project is invalid")
+    text = _check_project_text(value)
     if text == "/" or not text.startswith("/") or text.endswith("/"):
         raise ClaudePolicyError("standing policy project is invalid")
     if "//" in text or "\\" in text or "*" in text:
@@ -476,26 +491,64 @@ def _absolute_policy_path(path: object) -> Path:
     return absolute
 
 
+def _required_open_flag(name: str) -> int:
+    value = getattr(os, name, None)
+    if type(value) is not int or value <= 0:
+        raise ClaudePolicyError(_PLATFORM_ERROR)
+    return value
+
+
+def _supports(function: object, capability: str) -> bool:
+    supported = getattr(os, capability, None)
+    if not isinstance(supported, (set, frozenset)):
+        return False
+    return function in supported
+
+
+def _require_open_capabilities() -> None:
+    if not (
+        _supports(_OPEN, "supports_dir_fd")
+        and _supports(_STAT, "supports_dir_fd")
+        and _supports(_STAT, "supports_follow_symlinks")
+    ):
+        raise ClaudePolicyError(_PLATFORM_ERROR)
+
+
+def _safe_open(*args: object, **kwargs: object) -> int:
+    try:
+        return os.open(*args, **kwargs)
+    except NotImplementedError:
+        raise ClaudePolicyError(_PLATFORM_ERROR) from None
+
+
+def _safe_stat(*args: object, **kwargs: object) -> os.stat_result:
+    try:
+        return os.stat(*args, **kwargs)
+    except NotImplementedError:
+        raise ClaudePolicyError(_PLATFORM_ERROR) from None
+
+
 def _open_policy_file(absolute: Path) -> tuple[int, int, str]:
     parts = absolute.parts
     if not parts or parts[0] != os.sep or len(parts) < 2:
         raise ClaudePolicyError("standing policy path is invalid")
 
+    _require_open_capabilities()
     directory_flags = (
         os.O_RDONLY
-        | getattr(os, "O_DIRECTORY", 0)
+        | _required_open_flag("O_DIRECTORY")
         | getattr(os, "O_CLOEXEC", 0)
     )
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    nofollow = _required_open_flag("O_NOFOLLOW")
     try:
-        dir_fd = os.open(os.sep, directory_flags)
+        dir_fd = _safe_open(os.sep, directory_flags)
     except OSError:
         raise ClaudePolicyError("standing policy cannot be read") from None
 
     try:
         for component in parts[1:-1]:
             try:
-                child_fd = os.open(
+                child_fd = _safe_open(
                     component, directory_flags | nofollow, dir_fd=dir_fd
                 )
             except FileNotFoundError:
@@ -507,7 +560,7 @@ def _open_policy_file(absolute: Path) -> tuple[int, int, str]:
                     ) from None
                 if exc.errno == errno.ENOTDIR:
                     try:
-                        entry = os.stat(
+                        entry = _safe_stat(
                             component, dir_fd=dir_fd, follow_symlinks=False
                         )
                     except OSError:
@@ -525,11 +578,11 @@ def _open_policy_file(absolute: Path) -> tuple[int, int, str]:
             os.close(dir_fd)
             dir_fd = child_fd
 
-        file_flags = os.O_RDONLY
-        for name in ("O_NOFOLLOW", "O_CLOEXEC", "O_NONBLOCK"):
+        file_flags = os.O_RDONLY | nofollow
+        for name in ("O_CLOEXEC", "O_NONBLOCK"):
             file_flags |= getattr(os, name, 0)
         try:
-            file_fd = os.open(parts[-1], file_flags, dir_fd=dir_fd)
+            file_fd = _safe_open(parts[-1], file_flags, dir_fd=dir_fd)
         except FileNotFoundError:
             raise ClaudePolicyError("standing policy does not exist") from None
         except OSError as exc:
@@ -590,7 +643,7 @@ def _read_policy_bytes(path: Path) -> tuple[bytes, PolicyIdentity]:
             raise ClaudePolicyError("standing policy changed while it was read")
 
         try:
-            current = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            current = _safe_stat(name, dir_fd=dir_fd, follow_symlinks=False)
         except OSError:
             raise ClaudePolicyError("standing policy changed while it was read") from None
         if (

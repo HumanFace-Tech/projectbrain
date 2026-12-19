@@ -366,6 +366,69 @@ class ClaudePolicyPreDispatchTests(ClaudePolicyCliCase):
         self.assertIn("requested binding is not present", output)
         self.assert_no_side_effects(marker, claude_config, run, spawn)
 
+    def test_project_path_with_spaces_scoped_and_unscoped_match(self) -> None:
+        self.root = self.base / "project with spaces"
+        self.root.mkdir()
+        self.git("init", "-q")
+        self.init()
+        self.write("README.md", "# Project\n")
+        scoped = self.write_policy(name="spaced-scoped.json")
+        unscoped = self.write_policy([{
+            "model": POLICY_MODEL,
+            "provider": POLICY_PROVIDER,
+            "endpoint": POLICY_ENDPOINT,
+        }], name="spaced-unscoped.json")
+
+        with self.offline_claude() as (marker, claude_config, run, spawn):
+            for policy in (scoped, unscoped):
+                with self.subTest(policy=policy.name):
+                    code, output = self.cli(
+                        "curate", "initial",
+                        "--harness", "claude", "--model", POLICY_MODEL,
+                        *self.claude_flags(policy),
+                        "--run", "--yes",
+                    )
+                    self.assertEqual(code, 1, output)
+                    self.assertIn(CLAUDE_CURATION_UNAVAILABLE, output)
+                    self.assertNotIn("standing policy", output)
+            self.assert_no_side_effects(marker, claude_config, run, spawn)
+
+    def test_project_control_and_noncanonical_values_refuse(self) -> None:
+        self.root = self.base / "project with spaces"
+        self.root.mkdir()
+        self.git("init", "-q")
+        self.init()
+        self.write("README.md", "# Project\n")
+        project = os.path.realpath(self.root)
+        bad_projects = (
+            project + "\x00",
+            project + "\n",
+            project + "/../project with spaces",
+            project.replace("project with spaces", "project with spaces\\x"),
+        )
+        policies = [
+            self.write_policy([{
+                "model": POLICY_MODEL,
+                "provider": POLICY_PROVIDER,
+                "endpoint": POLICY_ENDPOINT,
+                "project": bad,
+            }], name=f"bad-project-{index}.json")
+            for index, bad in enumerate(bad_projects)
+        ]
+        with self.offline_claude() as (marker, claude_config, run, spawn):
+            for policy in policies:
+                with self.subTest(policy=policy.name):
+                    code, output = self.cli(
+                        "curate", "initial",
+                        "--harness", "claude", "--model", POLICY_MODEL,
+                        *self.claude_flags(policy),
+                        "--run", "--yes",
+                    )
+                    self.assertEqual(code, 1, output)
+                    self.assertIn("standing policy project is invalid", output)
+                    self.assertNotIn(project, output)
+            self.assert_no_side_effects(marker, claude_config, run, spawn)
+
     def test_changed_and_replaced_policy_refuses_before_unavailable(self) -> None:
         self.init()
         self.write("README.md", "# Project\n")
