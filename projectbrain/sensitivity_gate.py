@@ -12,9 +12,11 @@ returned, logged, or written into a record, and a refusal never echoes the
 captured material.
 
 The scanned fields are the prose fields of a capture: summary, rationale,
-claim status, receipt kind and provenance. Evidence paths are not prose: they
-are validated separately as safe relative paths, and a path segment that
-reads like a category word is not treated as sensitive content.
+claim status, receipt kind and provenance. Evidence paths are validated
+separately as safe relative paths and are then checked for a person's name
+next to evaluation language, because the receipt writes them verbatim. A
+path segment that only matches a category word, such as `docs/legal/`, does
+not hold a capture.
 
 A capture with no detected category is written. That is not a safety finding.
 The scanner cannot certify that content is safe, and the operator's own
@@ -70,13 +72,15 @@ class IntakeHold:
         }
 
 
-def capture_hold(fields: object) -> IntakeHold:
+def capture_hold(fields: object, paths: object = ()) -> IntakeHold:
     """Hold captured material when a category is detected or the scan is uncertain.
 
     ``fields`` holds the decoded prose values of one capture. An absent
     optional field is omitted, so a missing value is not an uncertain scan.
-    Any failure of the bounded scanner is reported as uncertainty, and
-    uncertainty holds.
+    ``paths`` holds the evidence paths that the receipt writes verbatim; a
+    path that reads like a person's name next to evaluation language is held
+    as ``name_evaluation``. Any failure of the bounded scanner is reported as
+    uncertainty, and uncertainty holds.
     """
     if isinstance(fields, str):
         values: list[object] = [fields]
@@ -88,6 +92,13 @@ def capture_hold(fields: object) -> IntakeHold:
         except TypeError:
             return IntakeHold(True, UNCERTAIN_HOLD_REASON, (), True)
     result = sensitivity.assess_fields(values)
+    try:
+        evidence = list(paths)  # type: ignore[arg-type]
+    except TypeError:
+        return IntakeHold(True, UNCERTAIN_HOLD_REASON, tuple(result.categories), True)
+    if any(sensitivity.name_evaluation_detected(path) for path in evidence):
+        categories = tuple(dict.fromkeys((*result.categories, "name_evaluation")))
+        return IntakeHold(True, SENSITIVE_HOLD_REASON, categories, result.uncertain)
     if result.uncertain:
         return IntakeHold(
             True, UNCERTAIN_HOLD_REASON, tuple(result.categories), True

@@ -7,7 +7,12 @@ destination state before any shelf action; archives the exact staged source
 privately without overwriting an existing archive copy; applies bounded
 candidate/archive lint checks and fails closed when the archive cannot be
 scanned or lint is unavailable; and writes the exact candidate to one shelf
-file without replacing unrelated edits.
+file without replacing unrelated edits. The candidate temporary file is
+created in private review storage, never in the shared knowledge tree, and
+only its final link or rename into the destination directory touches the
+shelf. An existing destination is stat-checked again immediately before that
+rename. The check and the rename are separate system calls, so an edit that
+lands between them is not protected.
 
 Multi-file operations are not one atomic transaction. A content-free private
 publication record is committed immediately before a shelf action and updated
@@ -75,7 +80,7 @@ __all__ = [
 
 PRIVATE_PUBLISH_DIR = f"{ingestion.PRIVATE_INBOX}/publish"
 PRIVATE_PUBLISH_STATE = f"{PRIVATE_PUBLISH_DIR}/state.json"
-STATE_VERSION = 1
+STATE_VERSION = 2
 MAX_STATE_BYTES = 1_000_000
 MAX_RECORDS = 2000
 PHASE_PUBLISHING = "publishing"
@@ -1277,6 +1282,33 @@ def _read_shelf_file(
     return data, (before.st_dev, before.st_ino), before.st_nlink, ""
 
 
+def _shelf_target_stat(
+    parent_fd: int, name: str
+) -> tuple[tuple[int, int, int, int] | None, str]:
+    """Stat one shelf entry without following links for a last-moment check."""
+    exact, error = _exact_entry(parent_fd, name)
+    if error:
+        return None, error
+    try:
+        info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        if exact:
+            return None, "destination changed during publication"
+        return None, ""
+    except OSError:
+        return None, "destination changed during publication"
+    if not exact:
+        return None, "destination entry name cannot be verified"
+    if not stat_module.S_ISREG(info.st_mode):
+        return None, "destination is not a regular file"
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+    ), ""
+
+
 def _inspect_shelf_target(
     parent_fd: int, name: str
 ) -> tuple[DestinationState | None, str]:
@@ -1298,13 +1330,14 @@ def _inspect_shelf_target(
 
 
 def _prepare_publish_temp(
-    parent_fd: int,
+    private_fd: int,
     temp_name: str,
     candidate: bytes,
 ) -> tuple[tuple[int, int] | None, str]:
+    """Create the candidate temp in private storage, never in the shared tree."""
     max_bytes = sensitivity_review._parse_limit()
     data, identity, nlink, error = _read_shelf_file(
-        parent_fd, temp_name, max_bytes
+        private_fd, temp_name, max_bytes
     )
     if error == "missing":
         flags = (
@@ -1316,7 +1349,7 @@ def _prepare_publish_temp(
         )
         try:
             fd = os.open(
-                temp_name, flags, 0o666, dir_fd=parent_fd
+                temp_name, flags, 0o600, dir_fd=private_fd
             )
         except FileExistsError:
             return (
@@ -1351,6 +1384,7 @@ def _prepare_publish_temp(
                             "file; recovery required"
                         ),
                     )
+                os.fchmod(fd, 0o600)
                 ingestion._write_all(fd, candidate)
                 os.fsync(fd)
                 after = os.fstat(fd)
@@ -1358,6 +1392,7 @@ def _prepare_publish_temp(
                     (after.st_dev, after.st_ino) != created_identity
                     or not stat_module.S_ISREG(after.st_mode)
                     or after.st_size != len(candidate)
+                    or stat_module.S_IMODE(after.st_mode) & 0o077
                 ):
                     return (
                         None,
@@ -1374,7 +1409,7 @@ def _prepare_publish_temp(
         finally:
             os.close(fd)
         stored, stored_identity, stored_nlink, stored_error = (
-            _read_shelf_file(parent_fd, temp_name, max_bytes)
+            _read_shelf_file(private_fd, temp_name, max_bytes)
         )
         if (
             stored_error
@@ -1407,6 +1442,7 @@ def _recover_linked_temp(
     worktree: Path,
     record: PublicationRecord,
     candidate: bytes,
+    private_fd: int,
 ) -> tuple[DestinationState | None, str]:
     """Remove our verified temporary hard link left by an interrupted add."""
     if record.expected_destination_state.presence != DESTINATION_ABSENT:
@@ -1429,7 +1465,7 @@ def _recover_linked_temp(
         exact_target, target_name_error = _exact_entry(
             parent_fd, target_name
         )
-        exact_temp, temp_name_error = _exact_entry(parent_fd, temp_name)
+        exact_temp, temp_name_error = _exact_entry(private_fd, temp_name)
         if target_name_error or temp_name_error:
             return None, "destination entry names cannot be verified"
         if not exact_target or not exact_temp:
@@ -1444,7 +1480,7 @@ def _recover_linked_temp(
         )
         temp_data, temp_identity, temp_nlink, temp_error = (
             _read_shelf_file(
-                parent_fd,
+                private_fd,
                 temp_name,
                 _MAX_DESTINATION_BYTES,
                 require_single_link=False,
@@ -1463,7 +1499,7 @@ def _recover_linked_temp(
             return None, ""
         current_temp, current_identity, current_nlink, current_error = (
             _read_shelf_file(
-                parent_fd,
+                private_fd,
                 temp_name,
                 _MAX_DESTINATION_BYTES,
                 require_single_link=False,
@@ -1483,7 +1519,7 @@ def _recover_linked_temp(
                 ),
             )
         try:
-            os.unlink(temp_name, dir_fd=parent_fd)
+            os.unlink(temp_name, dir_fd=private_fd)
         except OSError:
             return (
                 None,
@@ -1538,6 +1574,7 @@ def _write_shelf_candidate(
     worktree: Path,
     record: PublicationRecord,
     candidate: bytes,
+    private_fd: int,
 ) -> str:
     destination_parts = tuple(record.destination.split("/"))
     knowledge_parts = tuple(record.knowledge_path.split("/"))
@@ -1583,12 +1620,15 @@ def _write_shelf_candidate(
                 )
             return ""
         temp_identity, temp_error = _prepare_publish_temp(
-            parent_fd, record.temp_name, candidate
+            private_fd, record.temp_name, candidate
         )
         if temp_error or temp_identity is None:
             return temp_error or (
                 "publication temporary file is unavailable; recovery required"
             )
+        pinned, pin_error = _shelf_target_stat(parent_fd, target_name)
+        if pin_error:
+            return f"{pin_error}; recovery required"
         current, inspect_error = _inspect_shelf_target(
             parent_fd, target_name
         )
@@ -1606,12 +1646,17 @@ def _write_shelf_candidate(
             return (
                 "destination path changed during publication; recovery required"
             )
+        pinned_again, pin_error = _shelf_target_stat(parent_fd, target_name)
+        if pin_error or pinned_again != pinned:
+            return (
+                "destination changed during publication; recovery required"
+            )
         if record.expected_destination_state.presence == DESTINATION_ABSENT:
             try:
                 os.link(
                     record.temp_name,
                     target_name,
-                    src_dir_fd=parent_fd,
+                    src_dir_fd=private_fd,
                     dst_dir_fd=parent_fd,
                     follow_symlinks=False,
                 )
@@ -1640,7 +1685,7 @@ def _write_shelf_candidate(
                 )
             temp_again, temp_again_id, temp_again_nlink, temp_again_error = (
                 _read_shelf_file(
-                    parent_fd,
+                    private_fd,
                     record.temp_name,
                     _MAX_DESTINATION_BYTES,
                     require_single_link=False,
@@ -1656,7 +1701,7 @@ def _write_shelf_candidate(
                     "shelf publication verification failed; recovery required"
                 )
             try:
-                os.unlink(record.temp_name, dir_fd=parent_fd)
+                os.unlink(record.temp_name, dir_fd=private_fd)
             except OSError:
                 return (
                     "shelf temporary link could not be removed; recovery required"
@@ -1666,7 +1711,7 @@ def _write_shelf_candidate(
                 os.replace(
                     record.temp_name,
                     target_name,
-                    src_dir_fd=parent_fd,
+                    src_dir_fd=private_fd,
                     dst_dir_fd=parent_fd,
                 )
             except OSError:
@@ -1825,7 +1870,7 @@ def _finalize_published(
 
 
 def _recovery_temp_reason(
-    worktree: Path, record: PublicationRecord, candidate: bytes
+    worktree: Path, record: PublicationRecord, candidate: bytes, private_fd: int
 ) -> str:
     """Inspect a recorded publication temp when the destination already matches."""
     destination_parts = tuple(record.destination.split("/"))
@@ -1845,7 +1890,7 @@ def _recovery_temp_reason(
         if reached < len(knowledge_parts) or reached < len(dir_parts):
             return ""
         data, identity, nlink, read_error = _read_shelf_file(
-            parent_fd,
+            private_fd,
             record.temp_name,
             sensitivity_review._parse_limit(),
         )
@@ -1961,7 +2006,7 @@ def _publish_records_locked(
         # Phase publishing: either the shelf action has not happened yet or
         # the prior process died at a recoverable point.
         recovered_state, recovered_error = _recover_linked_temp(
-            worktree, pub_record, candidate
+            worktree, pub_record, candidate, review_parent_fd
         )
         if recovered_error:
             return _recovery(recovered_error, record=pub_record)
@@ -1993,7 +2038,7 @@ def _publish_records_locked(
             )
         if sensitivity_approval._same_state(actual, candidate_state):
             temp_error = _recovery_temp_reason(
-                worktree, pub_record, candidate
+                worktree, pub_record, candidate, review_parent_fd
             )
             if temp_error:
                 return _recovery(temp_error, record=pub_record)
@@ -2088,7 +2133,7 @@ def _publish_records_locked(
         return _blocked(action_error, proposal_id)
     try:
         shelf_error = _write_shelf_candidate(
-            worktree, pub_record, candidate
+            worktree, pub_record, candidate, review_parent_fd
         )
     except _RecoveryRequired as exc:
         return _recovery(str(exc), record=pub_record)

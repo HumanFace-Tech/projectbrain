@@ -464,7 +464,7 @@ def capture(
             status_value,
             kind_value,
             provenance_value,
-        ])
+        ], sources)
         if hold.held:
             raise ProjectBrainError(hold.message())
         captured_at = _capture_timestamp()

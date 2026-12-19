@@ -163,6 +163,17 @@ class CaptureHoldTests(CaptureGateCase):
         self.assertEqual(pending_inbox(self.root, Config()),
                          [receipt.relative_to(self.root).as_posix()])
 
+    def test_evidence_path_with_a_name_and_evaluation_is_held(self) -> None:
+        source = self.write("notes/Jane Doe performance review.txt", "notes\n")
+        relative = source.relative_to(self.root).as_posix()
+        with self.assertRaises(ProjectBrainError) as raised:
+            capture(self.root, "Approved summary of the change", [relative])
+        message = str(raised.exception)
+        self.assertIn("capture held", message)
+        self.assertIn("name_evaluation", message)
+        self.assertNotIn("Jane Doe", message)
+        self.assertEqual(self.inbox_files(), [])
+
     def test_clean_capture_is_written(self) -> None:
         receipt = capture(self.root, "Approved summary of the parser change", [])
         self.assertTrue(receipt.is_file())

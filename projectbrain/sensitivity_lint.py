@@ -228,8 +228,10 @@ class PrivateArchiveScanner:
 
     def overlap_issue(self, text: object) -> str:
         """Return a fixed overlap or incomplete reason, or empty text."""
-        if self.issue or self._shelf_incomplete:
+        if self.issue:
             return ""
+        if self._shelf_incomplete:
+            return PRIVATE_COMPARISON_INCOMPLETE_REASON
         if not isinstance(text, str) or len(text) > sensitivity.MAX_SCAN_CHARS:
             self._shelf_incomplete = True
             return PRIVATE_COMPARISON_INCOMPLETE_REASON

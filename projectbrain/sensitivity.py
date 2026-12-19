@@ -27,6 +27,7 @@ __all__ = [
     "SensitivityResult",
     "assess_fields",
     "assess_text",
+    "name_evaluation_detected",
 ]
 
 SENSITIVE_REASON = "sensitive content requires private review"
@@ -330,6 +331,20 @@ def _assess_one(text: object) -> SensitivityResult:
     if categories:
         return SensitivityResult(True, SENSITIVE_REASON, tuple(categories), False)
     return SensitivityResult(True, UNREVIEWED_REASON, (), False)
+
+
+def name_evaluation_detected(text: object) -> bool:
+    """Report whether a person's name appears next to evaluation language.
+
+    Fails closed: a value that is not bounded text, or a scan failure, is
+    reported as a detection instead of as a clean result.
+    """
+    if not isinstance(text, str) or len(text) > MAX_SCAN_CHARS:
+        return True
+    try:
+        return _name_evaluation(text)
+    except Exception:  # noqa: BLE001 - fail closed on scanner failure
+        return True
 
 
 def assess_text(text: object) -> SensitivityResult:

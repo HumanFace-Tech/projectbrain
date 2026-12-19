@@ -164,6 +164,22 @@ class PrivateArchiveOverlapTests(SensitivityLintCase):
         )
         self.assertEqual(validate(self.root), issues)
 
+    def test_incomplete_comparison_stays_reported_for_later_files(self) -> None:
+        self.archive_file(
+            "synthetic-input.txt",
+            (SENTINEL + " archive planning detail " * 4000).encode("utf-8"),
+        )
+        scanner = sensitivity_lint.scan_private_archive(self.root)
+        self.assertEqual(scanner.issue, "")
+        first = scanner.overlap_issue("x" * (sensitivity.MAX_SCAN_CHARS + 1))
+        self.assertEqual(
+            first, sensitivity_lint.PRIVATE_COMPARISON_INCOMPLETE_REASON
+        )
+        later = scanner.overlap_issue("# Shelf\n\nOrdinary shelf text.\n")
+        self.assertEqual(
+            later, sensitivity_lint.PRIVATE_COMPARISON_INCOMPLETE_REASON
+        )
+
     def test_nested_archive_and_reflowed_case_changed_copy_are_detected(
         self,
     ) -> None:

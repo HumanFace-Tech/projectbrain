@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -279,7 +280,7 @@ class PublishSuccessTests(PublishCase):
         )
         self.assertEqual(record.state, "pending")
         state = self.publish_state()
-        self.assertEqual(state["version"], 1)
+        self.assertEqual(state["version"], 2)
         publish_record = state["records"][0]
         self.assertEqual(publish_record["phase"], PHASE_PUBLISHED)
         self.assertEqual(publish_record["destination"], DESTINATION)
@@ -306,6 +307,74 @@ class PublishSuccessTests(PublishCase):
         archive = self.archive_file_for(staged, item)
         self.assertEqual(archive.read_bytes(), source.read_bytes())
         self.assert_state_content_free()
+
+    def test_concurrent_destination_edit_blocks_the_replace(self) -> None:
+        self.write_bytes(DESTINATION, PRESENT_PAGE)
+        _source, _item, _staged, proposal_id = self.make_approved(
+            state=PRESENT
+        )
+        edited = b"concurrent human edit\n"
+        real_dirs_unchanged = sensitivity_review._destination_dirs_unchanged
+        edited_already: list[int] = []
+
+        def edit_during_publication(worktree, parts, identities, count):
+            frames = [frame.function for frame in inspect.stack()]
+            if "_write_shelf_candidate" in frames and not edited_already:
+                (self.root / DESTINATION).write_bytes(edited)
+                edited_already.append(1)
+            return real_dirs_unchanged(worktree, parts, identities, count)
+
+        with patch(
+            "projectbrain.sensitivity_review._destination_dirs_unchanged",
+            side_effect=edit_during_publication,
+        ):
+            result = publish_approved(self.root, proposal_id)
+        self.assertEqual(result.status, RECOVERY_REQUIRED_STATUS)
+        self.assertIn("destination changed during publication", result.reason)
+        self.assertEqual((self.root / DESTINATION).read_bytes(), edited)
+        self.assertEqual(
+            list(
+                (self.root / "knowledge").rglob(".projectbrain-publish-*")
+            ),
+            [],
+        )
+        self.assertEqual(
+            self.publish_record(proposal_id)["phase"], PHASE_PUBLISHING
+        )
+
+    def test_publication_temp_never_appears_in_the_shared_tree(self) -> None:
+        _source, _item, _staged, proposal_id = self.make_approved()
+        seen: list[str] = []
+        real_write = sensitivity_publish._write_shelf_candidate
+
+        def write_and_scan(worktree, record, candidate, private_fd):
+            seen.extend(
+                path.name
+                for path in (self.root / "knowledge").rglob("*")
+                if ".projectbrain-publish-" in path.name
+            )
+            error = real_write(worktree, record, candidate, private_fd)
+            seen.extend(
+                path.name
+                for path in (self.root / "knowledge").rglob("*")
+                if ".projectbrain-publish-" in path.name
+            )
+            return error
+
+        with patch(
+            "projectbrain.sensitivity_publish._write_shelf_candidate",
+            side_effect=write_and_scan,
+        ):
+            result = publish_approved(self.root, proposal_id)
+        self.assertTrue(result.ok, result.manifest())
+        self.assertEqual(seen, [])
+        self.assertEqual(
+            list(
+                (self.root / "knowledge").rglob(".projectbrain-publish-*")
+            ),
+            [],
+        )
+        self.assertEqual((self.root / DESTINATION).read_bytes(), CANDIDATE)
 
     def test_exact_existing_archive_is_reused_without_overwrite(self) -> None:
         source, item, _staged, proposal_id = self.make_approved()
@@ -575,7 +644,7 @@ class PublishLockTests(PublishCase):
         observed: dict[str, object] = {}
         real_write = sensitivity_publish._write_shelf_candidate
 
-        def write_while_locked(worktree, record, candidate):
+        def write_while_locked(worktree, record, candidate, private_fd):
             self.assertTrue(
                 (self.root / repository.CURATION_LOCK).is_file()
             )
@@ -587,7 +656,7 @@ class PublishLockTests(PublishCase):
             ):
                 fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
             observed["probed"] = True
-            return real_write(worktree, record, candidate)
+            return real_write(worktree, record, candidate, private_fd)
 
         held_destination = "knowledge/concepts/lock-held.md"
         _source, _item, _staged, proposal_id = self.make_approved(
@@ -614,10 +683,10 @@ class PublishLockTests(PublishCase):
         observed2: list[bool] = []
         real_write2 = sensitivity_publish._write_shelf_candidate
 
-        def check_lock_present(worktree, record, candidate):
+        def check_lock_present(worktree, record, candidate, private_fd):
             (self.root / repository.CURATION_LOCK).stat()
             observed2.append(True)
-            return real_write2(worktree, record, candidate)
+            return real_write2(worktree, record, candidate, private_fd)
 
         with patch(
             "projectbrain.sensitivity_publish._write_shelf_candidate",
@@ -724,7 +793,7 @@ class PublishRecoveryTests(PublishCase):
     def test_exact_temp_is_reused_and_partial_temp_is_preserved(self) -> None:
         _source, _item, _staged, proposal_id = self.make_approved()
 
-        def create_temp_then_interrupt(worktree, record, candidate):
+        def create_temp_then_interrupt(worktree, record, candidate, private_fd):
             destination_parts = tuple(record.destination.split("/"))
             knowledge_parts = tuple(record.knowledge_path.split("/"))
             parent_fd, _ids, _reached, error = (
@@ -740,7 +809,7 @@ class PublishRecoveryTests(PublishCase):
             try:
                 _identity, temp_error = (
                     sensitivity_publish._prepare_publish_temp(
-                        parent_fd, record.temp_name, candidate
+                        private_fd, record.temp_name, candidate
                     )
                 )
                 self.assertEqual(temp_error, "")
@@ -755,9 +824,13 @@ class PublishRecoveryTests(PublishCase):
             interrupted = publish_approved(self.root, proposal_id)
         self.assertEqual(interrupted.status, RECOVERY_REQUIRED_STATUS)
         temp_name = self.publish_record(proposal_id)["temp_name"]
-        temp_path = self.root / DESTINATION
-        temp_file = temp_path.parent / temp_name
+        review_dir = self.root / sensitivity_review.PRIVATE_REVIEW_DIR
+        temp_file = review_dir / temp_name
         self.assertEqual(temp_file.read_bytes(), CANDIDATE)
+        self.assertEqual(temp_file.stat().st_mode & 0o077, 0)
+        self.assertFalse(
+            ((self.root / DESTINATION).parent / temp_name).exists()
+        )
         recovered = publish_approved(self.root, proposal_id)
         self.assertTrue(recovered.ok, recovered.manifest())
         self.assertFalse(temp_file.exists())
@@ -776,9 +849,9 @@ class PublishRecoveryTests(PublishCase):
         self.assertEqual(interrupted.status, RECOVERY_REQUIRED_STATUS)
         temp_name = self.publish_record(proposal_id)["temp_name"]
         destination = self.root / partial_destination
-        temp_file = destination.parent / temp_name
-        temp_file.parent.mkdir(parents=True, exist_ok=True)
+        temp_file = review_dir / temp_name
         temp_file.write_bytes(CANDIDATE[:10])
+        os.chmod(temp_file, 0o600)
         blocked = publish_approved(self.root, proposal_id)
         self.assertEqual(blocked.status, RECOVERY_REQUIRED_STATUS)
         self.assertIn("partial publication temporary", blocked.reason)
@@ -792,7 +865,7 @@ class PublishRecoveryTests(PublishCase):
     ) -> None:
         source, _item, staged, proposal_id = self.make_approved()
 
-        def link_then_interrupt(worktree, record, candidate):
+        def link_then_interrupt(worktree, record, candidate, private_fd):
             destination_parts = tuple(record.destination.split("/"))
             knowledge_parts = tuple(record.knowledge_path.split("/"))
             parent_fd, _ids, _reached, error = (
@@ -808,14 +881,14 @@ class PublishRecoveryTests(PublishCase):
             try:
                 _identity, temp_error = (
                     sensitivity_publish._prepare_publish_temp(
-                        parent_fd, record.temp_name, candidate
+                        private_fd, record.temp_name, candidate
                     )
                 )
                 self.assertEqual(temp_error, "")
                 os.link(
                     record.temp_name,
                     destination_parts[-1],
-                    src_dir_fd=parent_fd,
+                    src_dir_fd=private_fd,
                     dst_dir_fd=parent_fd,
                     follow_symlinks=False,
                 )
@@ -831,7 +904,7 @@ class PublishRecoveryTests(PublishCase):
         self.assertEqual(interrupted.status, RECOVERY_REQUIRED_STATUS)
         destination = self.root / DESTINATION
         temp_name = self.publish_record(proposal_id)["temp_name"]
-        temp_file = destination.parent / temp_name
+        temp_file = self.root / sensitivity_review.PRIVATE_REVIEW_DIR / temp_name
         self.assertEqual(destination.read_bytes(), CANDIDATE)
         self.assertEqual(destination.stat().st_nlink, 2)
         self.assertEqual(temp_file.stat().st_nlink, 2)
@@ -871,10 +944,17 @@ class PublishRecoveryTests(PublishCase):
     def test_existing_candidate_destination_verifies_recorded_temp(self) -> None:
         _source, _item, _staged, proposal_id = self.make_approved()
 
-        def leave_candidate_and_partial_temp(worktree, record, candidate):
+        def leave_candidate_and_partial_temp(
+            worktree, record, candidate, private_fd
+        ):
             self.write_bytes(DESTINATION, candidate)
-            temp_file = (self.root / DESTINATION).parent / record.temp_name
+            temp_file = (
+                self.root
+                / sensitivity_review.PRIVATE_REVIEW_DIR
+                / record.temp_name
+            )
             temp_file.write_bytes(candidate[:10])
+            os.chmod(temp_file, 0o600)
             return "interrupted with partial temporary; recovery required"
 
         with patch(
@@ -885,7 +965,7 @@ class PublishRecoveryTests(PublishCase):
         self.assertEqual(interrupted.status, RECOVERY_REQUIRED_STATUS)
         destination = self.root / DESTINATION
         temp_name = self.publish_record(proposal_id)["temp_name"]
-        temp_file = destination.parent / temp_name
+        temp_file = self.root / sensitivity_review.PRIVATE_REVIEW_DIR / temp_name
         self.assertEqual(destination.read_bytes(), CANDIDATE)
         self.assertEqual(temp_file.read_bytes(), CANDIDATE[:10])
         blocked = publish_approved(self.root, proposal_id)
@@ -902,13 +982,27 @@ class PublishRecoveryTests(PublishCase):
         source, _item, _staged, proposal_id = self.make_approved()
         state_path = self.write_private(
             PRIVATE_PUBLISH_STATE,
-            b'{"version":2,"records":[]}\n',
+            b'{"version":3,"records":[]}\n',
         )
         result = publish_approved(self.root, proposal_id)
         self.assertFalse(result.ok)
         self.assertEqual(result.status, "blocked")
         self.assertIn("publication storage version is unsupported", result.reason)
-        self.assertEqual(state_path.read_bytes(), b'{"version":2,"records":[]}\n')
+        self.assertEqual(state_path.read_bytes(), b'{"version":3,"records":[]}\n')
+        self.assertFalse((self.root / DESTINATION).exists())
+        self.assertTrue(source.exists())
+
+    def test_version_one_publish_state_is_refused(self) -> None:
+        source, _item, _staged, proposal_id = self.make_approved()
+        state_path = self.write_private(
+            PRIVATE_PUBLISH_STATE,
+            b'{"version":1,"records":[]}\n',
+        )
+        result = publish_approved(self.root, proposal_id)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.status, "blocked")
+        self.assertIn("publication storage version is unsupported", result.reason)
+        self.assertEqual(state_path.read_bytes(), b'{"version":1,"records":[]}\n')
         self.assertFalse((self.root / DESTINATION).exists())
         self.assertTrue(source.exists())
 

@@ -40,7 +40,7 @@ The local OpenCode demo record documents an earlier limitation: at that revision
 
 ## Private storage boundary
 
-Private storage lives in `.projectbrain-private/` inside the worktree. It holds the private staged copies of explicitly approved raw inbox inputs (`.projectbrain-private/inbox/staging`), the private archive copies kept before a shelf publication (`.projectbrain-private/inbox/archive`), the private rewrite candidates and the review and publication records (`.projectbrain-private/inbox/review`). The journal of input versions lives beside them (`.projectbrain-private/inbox/journal.json`).
+Private storage lives in `.projectbrain-private/` inside the worktree. It holds the private staged copies of explicitly approved raw inbox inputs (`.projectbrain-private/inbox/staging`), the private archive copies kept before a shelf publication (`.projectbrain-private/inbox/archive`), the private rewrite candidates and the review and publication records (`.projectbrain-private/inbox/review`), including the temporary candidate file a publication writes before it links or renames that exact file into the shelf directory. The journal of input versions lives beside them (`.projectbrain-private/inbox/journal.json`).
 
 The boundary has three requirements, and the CLI checks all three before it writes anything there:
 
