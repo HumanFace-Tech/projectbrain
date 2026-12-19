@@ -7,6 +7,9 @@ published. Model-backed curation still requires an explicitly selected harness.
 The verified target is **Linux x86_64 with CPython 3.11**. Every other host,
 architecture, and interpreter version is **unverified**: the checks below were
 run on one host, and a successful build does not make the artifact portable.
+This is narrower than the Python package requirement of Python 3.11 or later.
+The lifecycle check uses synthetic profiles and does not verify compatibility
+with any OpenCode or Hermes release. Harness versions are unverified.
 
 ## What the artifact is
 
@@ -56,6 +59,13 @@ Target host:
 The lock files carry `--hash=sha256:` values, so a wheel that does not match the
 recorded hash fails the build instead of being installed.
 
+`git archive` selects committed files; it does not audit the source tree for
+private data or review dependency licenses. Review the resolved commit, bundled
+assets, third-party license and notice obligations, and the exact wheel
+artifacts selected from the lock-file hashes before building or releasing an
+artifact. Those reviews have not been verified for this artifact. The generated
+manifest and checksum record inputs and bytes; they do not replace that review.
+
 ## Build
 
 ```sh
@@ -100,12 +110,12 @@ Other options:
 
 ### Reproducibility
 
-Two builds from the same inputs produce the same artifact hash. The wheel is
-built with `SOURCE_DATE_EPOCH` set to the commit timestamp, and PEX writes every
-zip entry with a fixed timestamp, so the artifact bytes depend on the pinned
-inputs and not on the build time or the machine clock. The
-[verification script](../tests/packaging_lifecycle.py) proves this by building
-twice and comparing the hashes.
+The build sets `SOURCE_DATE_EPOCH` to the commit timestamp, and PEX writes each
+zip entry with a fixed timestamp. The
+[verification script](../tests/packaging_lifecycle.py) checks reproducibility
+by building twice and comparing hashes. Release-artifact reproducibility has
+not been verified: the exact nine wheel files pinned by the lock files are not
+available in the local wheelhouse.
 
 ## Verify
 
@@ -118,13 +128,14 @@ disposable directories. It checks that:
 
 - the artifact hash matches `pb.pex.sha256` and the manifest,
 - a second build produces the same hash,
-- the artifact runs with no network interface and with an interpreter that has
-  no `pip`,
+- the artifact runs with an interpreter that has no `pip`; when the host permits
+  `unshare -rn`, it also runs with network interfaces removed,
 - `pb install --dry-run` writes nothing,
-- `pb install --yes` writes the 19 bundled asset files into a synthetic profile
+- `pb install --yes` writes the 20 bundled asset files into a synthetic profile
   and is idempotent on a second run,
 - a customized installed file is refused without any partial write, the
-  original can be restored, and the install can be rolled back and repeated,
+  original can be restored, then the synthetic profile is deleted and the
+  install is repeated,
 - two synthetic repositories are initialized independently and lint clean.
 
 Options:
@@ -161,22 +172,22 @@ The install writes only the bundled skill, command, and agent files into the
 selected profile. It creates missing files, treats byte-identical files as
 no-ops, and refuses to overwrite a file that differs. See
 [the contributing guide](../CONTRIBUTING.md) for the installer contract.
-
-## Rollback
-
-| Situation | Rollback |
-| --- | --- |
-| The install refused a conflicting file | Nothing was written. Keep or remove the customized file, then run the install again. |
-| The installed assets should be gone | Manually remove only the `skills/project-brain`, `commands/curate.md`, `agents/project-brain.md`, and `agents/project-brain-curator.md` entries that belong to this install. Review each path first; do not delete the whole profile or its `commands/` or `agents/` directories. The lifecycle test verifies removal and reinstall only in its synthetic profile. |
-| The artifact itself should be replaced | Keep the earlier `pb.pex` and its `pb.pex.sha256` and copy them back over the current ones. |
-| A project was initialized by mistake | `pb init` creates `.projectbrain.toml` and missing knowledge control files, and preserves existing content. Compare the project with its pre-init state (for example, inspect `git diff` and any pre-init inventory) to identify files that this invocation created. Remove only files confirmed to have been created by it, after checking that no one has changed or added content since. Never delete the whole knowledge directory, which may have existed before initialization or contain later human work. This is manual cleanup, not a product rollback. |
-
 For OpenCode, the managed paths include `skills/project-brain/`,
 `commands/curate.md`, `agents/project-brain.md`, and
 `agents/project-brain-curator.md`.
 There is no updater or uninstaller. The refusal behavior is tested with a
 synthetic profile; replacement and removal instructions below are manual
 operator procedures, not a product rollback guarantee.
+
+## Rollback
+
+| Situation | Rollback |
+| --- | --- |
+| The install refused a conflicting file | Nothing was written. Keep or remove the customized file, then run the install again. |
+| The installed assets should be gone | Manually remove only the `skills/project-brain`, `commands/curate.md`, `agents/project-brain.md`, and `agents/project-brain-curator.md` entries that belong to this install. Review each path first; do not delete the whole profile or its `commands/` or `agents/` directories. The lifecycle test deletes its synthetic profile with `shutil.rmtree`; it does not test a product uninstaller or removal procedure. |
+| The artifact itself should be replaced | Manually copy back a separately retained `pb.pex` and matching `pb.pex.sha256`. This is an operator procedure, not a tested product rollback. |
+| A project was initialized by mistake | `pb init` creates `.projectbrain.toml` and missing knowledge control files, and preserves existing content. Compare the project with its pre-init state (for example, inspect `git diff` and any pre-init inventory) to identify files that this invocation created. Remove only files confirmed to have been created by it, after checking that no one has changed or added content since. Never delete the whole knowledge directory, which may have existed before initialization or contain later human work. This is manual cleanup, not a product rollback. |
+
 ## Limits
 
 - The artifact is not signed. `pb.pex.sha256` is the only integrity record, and
@@ -188,6 +199,11 @@ operator procedures, not a product rollback guarantee.
 - Reproducibility is claimed for the pinned inputs on the verified target. A
   different wheel, a different PEX version, or a different interpreter
   produces a different artifact hash, and the manifest records what was used.
+  Reproducibility for a release artifact remains unverified until the build
+  check runs with the exact nine locked wheel files.
+- The exact locked wheel artifacts and their third-party license and notice
+  obligations have not been reviewed for a release artifact. Review them
+  before distribution.
 - A clean `pb lint` result is a structural check, not a semantic or security
   guarantee, and the artifact does not sandbox anything. Permissions come from
   the selected harness and the host operating system.

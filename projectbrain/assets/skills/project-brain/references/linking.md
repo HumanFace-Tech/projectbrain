@@ -38,7 +38,11 @@ before calculating relative links; do not copy paths from the installed skill
 into project pages. Remove unused sections rather than publish blank outlines.
 The [source catalog template](../templates/source-catalog.md) defines record
 fields; choose a contained project-local catalog location before linking to a
-record. Do not treat the template itself as evidence.
+record. Its required flat frontmatter fields match the fields checked by
+structural lint for Markdown files under the configured knowledge path. Replace
+placeholders with valid values and ensure each `id` is unique within that path;
+the template alone does not guarantee that the project passes `pb lint`. Do not
+treat the template itself as evidence.
 
 Copy `project-index.md` to the knowledge root as `index.md` and
 `project-schema.md` as `SCHEMA.md` only for an explicitly approved new scaffold;

@@ -225,6 +225,19 @@ portability or production harness boundaries. Host runtime directories such as
 not a fully host-private guarantee. Production modules do not import or expose
 the prototype, and nothing in this page claims production readiness for it.
 
+### Synthetic Bee test evidence (2026-12-17)
+
+With operator approval, one synthetic invocation used a pinned LAN endpoint
+over plaintext HTTP. The request asked for `example-local-model`; the broker reserved
+one attempt and the harness observed one request. The endpoint returned HTTP
+200, the response passed structural-completion checks, and the process exited
+with status 0. The upstream response reported `Qwen4-35B-A3B`.
+
+This test retained no answer. It did not verify semantic quality, whether the
+reported model executed the request, cost, or server identity. The connection
+used plain HTTP. No real profile or data was used. The tested prototype is not
+a product route; this result does not verify production isolation.
+
 Because no production-verified isolated route exists, discovery keeps the
 deterministic candidate map and reports explicit unavailable/manual state:
 `pb discover` emits `model_assessment: "unavailable"`, a manual-review reason,
@@ -238,7 +251,8 @@ inputs, reject out-of-scope paths, and fall back to manual review when
 assessment is unavailable, failed, cancelled, or timed out.
 
 Until then the UI reports the deterministic candidate map or the
-unassessed/manual-review preview state and never falls back to a full inventory.
+unassessed/manual-review preview state, leaves assessment to manual review, and
+never falls back to a full inventory.
 
 ## What the scanner does not do
 

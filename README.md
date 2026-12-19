@@ -18,6 +18,15 @@ The CLI initializes the knowledge directory, records explicitly approved summari
 
 Installing the package also installs Questionary 2.1.1, which provides the inline terminal prompts.
 
+The no-`pip` PEX artifact has a narrower verified target: Linux x86_64 with
+CPython 3.11. Other platforms, Python versions, and OpenCode or Hermes versions
+are unverified. See [packaging](docs/packaging.md) before using the artifact.
+The installer refuses differing files but has no updater or uninstaller.
+Replacement and removal are manual operator actions, not a rollback guarantee.
+For OpenCode installs, inspect and remove only the Project Brain-owned paths:
+`skills/project-brain/`, `commands/curate.md`, and both OpenCode agent files.
+Do not delete the whole profile or its `commands/` or `agents/` directories.
+
 ## Install and start
 
 Install Project Brain into the Python environment you will use, then run `pb` from the target project's Git repository:
@@ -128,8 +137,9 @@ For an opt-in synthetic evaluation of curator output, see [curator evaluation](d
 
 The terminal wizard supports shared curator defaults, project overrides, and an
 advertised OpenCode model picker. Setup and `discover` show bounded documentation
-candidates for manual review. Local verification: 272 tests, lint, and the isolated
-wheel lifecycle passed. The Linux no-pip prototype still needs target-server testing.
+candidates for manual review. The Linux no-`pip` PEX build workflow is
+implemented. Its target and limits, including unverified release-artifact
+checks, are documented in [packaging](docs/packaging.md).
 
 Open: model-assisted discovery, knowledge status, raw inbox ingestion, and
 background curation. Cron remains deferred. Model-assisted discovery first needs
