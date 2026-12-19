@@ -7,8 +7,11 @@ and they never build an artifact. The end-to-end artifact check lives in
 
 from __future__ import annotations
 
+import argparse
+import hashlib
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -16,21 +19,100 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PROJECT = Path(__file__).resolve().parents[1]
 BUILD_SCRIPT = PROJECT / "tools" / "build_pex.py"
 
 
-def load_build_script():
-    spec = importlib.util.spec_from_file_location("build_pex", BUILD_SCRIPT)
+def load_build_script(path: Path = BUILD_SCRIPT, name: str = "build_pex"):
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
-    sys.modules["build_pex"] = module
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
 
 build_pex = load_build_script()
+
+FAKE_WHEEL_BYTES = b"fake wheel"
+FAKE_WHEEL_DIGEST = hashlib.sha256(FAKE_WHEEL_BYTES).hexdigest()
+
+
+def write_lock(path: Path, name: str, version: str, digest: str) -> None:
+    path.write_text(f"{name}=={version} --hash=sha256:{digest}\n", encoding="utf-8")
+
+
+def git_command(root: Path, *arguments: str) -> subprocess.CompletedProcess:
+    environment = dict(os.environ)
+    environment.update({
+        "GIT_AUTHOR_NAME": "Packaging Test",
+        "GIT_AUTHOR_EMAIL": "packaging@example.invalid",
+        "GIT_COMMITTER_NAME": "Packaging Test",
+        "GIT_COMMITTER_EMAIL": "packaging@example.invalid",
+    })
+    return subprocess.run(["git", "-C", str(root), *arguments], env=environment, text=True,
+                          capture_output=True, check=True)
+
+
+def create_synthetic_checkout(root: Path) -> str:
+    """Create a checkout with a `pinned` tag and a newer HEAD commit.
+
+    The pinned commit and the checkout HEAD carry different lock pins, so a
+    build can show which of them the builder actually reads.
+    """
+    tools = root / "tools"
+    tools.mkdir(parents=True)
+    (tools / "build_pex.py").write_bytes(BUILD_SCRIPT.read_bytes())
+    source = root / "src"
+    source.mkdir()
+    (source / "app.py").write_text("release-source\n", encoding="utf-8")
+    write_lock(tools / "build-requirements.lock", "buildpkg", "1.0", FAKE_WHEEL_DIGEST)
+    write_lock(tools / "runtime-requirements.lock", "runtimepkg", "1.0", FAKE_WHEEL_DIGEST)
+    git_command(root, "init", "-q")
+    git_command(root, "add", "-A")
+    git_command(root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "pinned release")
+    git_command(root, "tag", "pinned")
+    pinned = git_command(root, "rev-parse", "--verify", "pinned^{commit}").stdout.strip()
+    write_lock(tools / "build-requirements.lock", "buildpkg", "2.0", FAKE_WHEEL_DIGEST)
+    write_lock(tools / "runtime-requirements.lock", "runtimepkg", "2.0", FAKE_WHEEL_DIGEST)
+    (source / "app.py").write_text("checkout-source\n", encoding="utf-8")
+    git_command(root, "add", "-A")
+    git_command(root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "newer checkout")
+    return pinned
+
+
+class FakeVenv:
+    """Stand-in for the `venv` module; the builder only needs the paths."""
+
+    class EnvBuilder:
+        def __init__(self, *arguments, **keywords) -> None:
+            pass
+
+        def create(self, environment) -> None:
+            Path(environment).mkdir(parents=True, exist_ok=True)
+
+
+def fake_run(argv, *, cwd=None, env=None, input_text=None, check=True):
+    """Stand-in for the builder's command runner.
+
+    It records nothing and builds nothing, but it creates the files that the
+    surrounding build logic expects to find.
+    """
+    if "pex" in argv and "--output" in argv:
+        Path(argv[argv.index("--output") + 1]).write_bytes(b"fake pex artifact")
+    if "build" in argv and "--outdir" in argv:
+        outdir = Path(argv[argv.index("--outdir") + 1])
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "project-1.0-py3-none-any.whl").write_bytes(b"fake source wheel")
+    return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+def fake_download_wheels(python, wheelhouse, pins, offline, requirements) -> None:
+    """Stand-in for the wheel download; it only populates the wheelhouse."""
+    wheelhouse.mkdir(parents=True, exist_ok=True)
+    (wheelhouse / "runtimepkg-1.0-py3-none-any.whl").write_bytes(FAKE_WHEEL_BYTES)
 
 
 def version_tuple(value: str) -> tuple[int, ...]:
@@ -303,6 +385,75 @@ class BuildCommandTests(unittest.TestCase):
             self.assertIn("refusing dangerous work directory", result.stderr)
             self.assertEqual(list(cwd.iterdir()), [])
             self.assertFalse(out_dir.exists())
+
+
+class RefAndLockProvenanceTests(unittest.TestCase):
+    """Pin the provenance split between `--ref` and the lock files.
+
+    `--ref` selects the source tree that is exported with `git archive`, while
+    the build and runtime lock files are read from the checkout that runs
+    `tools/build_pex.py`, including uncommitted changes to those files. These
+    checks stay offline: the export, the Git reads, and the manifest are real,
+    but the virtual environment, the wheel download, and the packaging
+    commands are mocked, so no artifact is built and no network is used.
+    """
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.checkout = self.base / "checkout"
+        self.checkout.mkdir()
+        self.pinned_commit = create_synthetic_checkout(self.checkout)
+
+    def build(self, ref: str = "pinned", name: str = "build") -> tuple[dict, Path, Path]:
+        module = load_build_script(self.checkout / "tools" / "build_pex.py",
+                                   name=f"build_pex_{name}")
+        out_dir = self.base / f"dist-{name}"
+        work_dir = self.base / f"work-{name}"
+        options = argparse.Namespace(out_dir=str(out_dir), work_dir=str(work_dir),
+                                     ref=ref, wheelhouse=None, offline=False, force=False)
+        with mock.patch.object(module, "venv", FakeVenv), \
+                mock.patch.object(module, "run", fake_run), \
+                mock.patch.object(module, "download_wheels", fake_download_wheels), \
+                mock.patch.object(module, "require_build_python",
+                                  lambda version=None: (3, 11)):
+            manifest = module.build(options)
+        return manifest, work_dir, out_dir
+
+    def test_ref_selects_the_source_tree_while_locks_stay_in_the_checkout(self) -> None:
+        manifest, work_dir, _ = self.build()
+
+        exported = (work_dir / "source" / "src" / "app.py").read_text(encoding="utf-8")
+        self.assertEqual(exported, "release-source\n")
+        self.assertEqual(manifest["source"]["ref"], "pinned")
+        self.assertEqual(manifest["source"]["commit"], self.pinned_commit)
+
+        ref_lock = git_command(
+            self.checkout, "show", "pinned:tools/runtime-requirements.lock").stdout
+        self.assertIn("runtimepkg==1.0", ref_lock)
+
+        build_requirements = (work_dir / "build-requirements.txt").read_text(encoding="utf-8")
+        self.assertIn("buildpkg==2.0", build_requirements)
+        self.assertNotIn("buildpkg==1.0", build_requirements)
+        all_requirements = (work_dir / "all-requirements.txt").read_text(encoding="utf-8")
+        self.assertIn("runtimepkg==2.0", all_requirements)
+        self.assertNotIn("runtimepkg==1.0", all_requirements)
+        self.assertEqual([entry["version"] for entry in manifest["runtime"]], ["2.0"])
+        self.assertEqual(manifest["build"]["tools"]["buildpkg"], "2.0")
+
+    def test_uncommitted_lock_changes_are_used_from_the_checkout(self) -> None:
+        write_lock(self.checkout / "tools" / "runtime-requirements.lock",
+                   "runtimepkg", "3.0", FAKE_WHEEL_DIGEST)
+
+        manifest, work_dir, _ = self.build()
+
+        all_requirements = (work_dir / "all-requirements.txt").read_text(encoding="utf-8")
+        self.assertIn("runtimepkg==3.0", all_requirements)
+        self.assertNotIn("runtimepkg==2.0", all_requirements)
+        self.assertEqual([entry["version"] for entry in manifest["runtime"]], ["3.0"])
+        exported = (work_dir / "source" / "src" / "app.py").read_text(encoding="utf-8")
+        self.assertEqual(exported, "release-source\n")
 
 
 if __name__ == "__main__":
