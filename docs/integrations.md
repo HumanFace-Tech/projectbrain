@@ -97,9 +97,25 @@ By default, Claude Code uses `CLAUDE_CONFIG_DIR` when set, otherwise `~/.claude`
 
 The installed `/curate` entry point runs inside Claude Code and uses its active model and inherited permissions. Invoke it from Claude Code after the operator has selected and reviewed the model and permissions. This native invocation does not run the Project Brain CLI guard, lock, manifest, or post-run checks. Claude Code permissions and prompts are not a sandbox; a session with the repository root can still reach raw or private material. Installation does not configure Claude Code or add a CLI sandbox.
 
-The CLI accepts `claude` as a harness selection in `pb init`, `pb configure`, and `pb curate`. Claude model values must be bare model names without a provider prefix; provider selection is Hermes-only. This selection can be saved in project or user defaults, but it does not enable CLI dispatch. `pb curate` refuses Claude before creating a plan or launching a harness because endpoint and model enforcement are unverified. This refusal applies to previews and runs, including `--run --yes`.
+The CLI accepts `claude` as a harness selection in `pb init`, `pb configure`, and `pb curate`. Claude model values must be bare model names without a provider prefix; provider selection is Hermes-only. This selection can be saved in project or user defaults, but it does not enable CLI dispatch.
 
-`--yes` bypasses the interactive confirmation for supported CLI runs; it is not a standing policy or approval, does not verify a Claude endpoint or model, and does not enable Claude CLI curation. Project Brain does not integrate a standing Claude policy. Native `/curate` is an operator-managed invocation, not a CLI-mediated run.
+### Claude CLI policy precheck
+
+For a Claude curation run with `--run --yes`, `pb curate` accepts three additional options: `--claude-policy`, `--claude-provider`, and `--claude-endpoint`. All three are required together, and the selected model must be explicit rather than inherited. The policy path must name an operator-selected JSON or TOML file. Its records bind an exact model, provider, and canonical HTTPS endpoint tuple; a record can also restrict the tuple to one exact project path.
+
+The CLI pins the selected policy file's bytes and file identity, checks for an exact match against the requested tuple and current project, then revalidates the same file during the precheck. This is only a requested-binding check. Even a successful match still refuses the run because Project Brain cannot verify the model or destination that a Claude runtime would actually use. It does not launch Claude Code, contact the endpoint, or verify a profile or model.
+
+For example, replace every placeholder with the operator's intended values and prepare a matching policy record first:
+
+```sh
+pb curate --harness claude --model "$CLAUDE_MODEL" \
+  --claude-policy "$CLAUDE_POLICY" \
+  --claude-provider "$CLAUDE_PROVIDER" \
+  --claude-endpoint "$CLAUDE_ENDPOINT" \
+  --run --yes
+```
+
+`--yes` applies only to that invocation. It is not standing approval for a model, endpoint, project, inbox input, receipt, snapshot, context file, or digest. The policy precheck does not replace or modify the existing raw-input and private-storage guard, and it does not provide isolation. Native `/curate` remains an operator-managed invocation, not a CLI-mediated run.
 
 The [headless verification record](claude-headless-verification.md) summarizes the documented `--bare -p` contract and its limits. The documented behavior says `--bare` with `-p` skips hooks, skills, commands, subagents, MCP servers, `CLAUDE.md`, and Claude.ai subscription login; API or cloud credentials must be available through the environment instead. The offline fake-executable probe does not verify those behaviors against a real Claude Code binary, nor does it verify endpoint identity, model identity, or enforcement. Project Brain does not use this headless invocation or pass credentials to it. Do not treat it as a sandbox or production runner.
 

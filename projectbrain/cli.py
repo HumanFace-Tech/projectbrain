@@ -10,6 +10,11 @@ from pathlib import Path
 from types import ModuleType
 
 from . import __version__, inbox_journal
+from .claude_policy import (
+    RequestedBinding,
+    load_standing_policy,
+    prepare_binding,
+)
 from .curation import (
     CLAUDE_CURATION_UNAVAILABLE,
     MODES,
@@ -105,6 +110,19 @@ def parser() -> argparse.ArgumentParser:
             item.add_argument("mode", choices=MODES, nargs="?", default="inbox")
             item.add_argument("--run", action="store_true", help="execute after confirmation (default is preview)")
             item.add_argument("--yes", action="store_true")
+            item.add_argument(
+                "--claude-policy",
+                type=Path,
+                help="operator-selected Claude standing policy file (JSON or TOML)",
+            )
+            item.add_argument(
+                "--claude-provider",
+                help="explicit requested Claude standing-policy provider",
+            )
+            item.add_argument(
+                "--claude-endpoint",
+                help="explicit requested canonical https Claude endpoint",
+            )
     journal = commands.add_parser(
         "journal",
         help="explicit inbox journal transitions; nothing is acknowledged automatically",
@@ -417,6 +435,38 @@ def journal_command(args: argparse.Namespace, root: Path) -> int:
     return journal_transition(args, root, action)
 
 
+def claude_pre_dispatch_check(
+    root: Path, selection: Selection, args: argparse.Namespace
+) -> None:
+    """Check one explicit requested binding before any Claude dispatch attempt.
+
+    This is a pre-dispatch policy check only. A matching request is a label
+    transcript, never proof of the actual model or destination a future
+    Claude process would use, so the caller still refuses dispatch.
+    """
+    if (
+        args.claude_policy is None
+        or args.claude_provider is None
+        or args.claude_endpoint is None
+    ):
+        raise ProjectBrainError(
+            "Claude run requires --claude-policy, --claude-provider, and --claude-endpoint"
+        )
+    if selection.model is None:
+        raise ProjectBrainError(
+            "Claude run requires an explicitly selected model (no inherited/default model)"
+        )
+    policy = load_standing_policy(args.claude_policy)
+    requested = RequestedBinding(
+        model=selection.model,
+        provider=args.claude_provider,
+        endpoint=args.claude_endpoint,
+        project=str(root),
+    )
+    prepared = prepare_binding(policy, requested)
+    prepared.revalidate()
+
+
 def execute(args: argparse.Namespace) -> int:
     if args.command == "install":
         return install_command(args)
@@ -545,6 +595,18 @@ def execute(args: argparse.Namespace) -> int:
         print(f"{len(issues)} issue(s)")
         return int(bool(issues))
     elif args.command == "curate":
+        claude_options = (
+            args.claude_policy,
+            args.claude_provider,
+            args.claude_endpoint,
+        )
+        if selection.harness != "claude" and any(
+            option is not None for option in claude_options
+        ):
+            raise ProjectBrainError("Claude policy options require --harness claude")
+        if selection.harness == "claude" and args.run and args.yes:
+            claude_pre_dispatch_check(root, selection, args)
+            raise ProjectBrainError(CLAUDE_CURATION_UNAVAILABLE)
         plan = curation_plan(root, args.mode, config)
         if plan.review:
             print(literal_text(plan.review))

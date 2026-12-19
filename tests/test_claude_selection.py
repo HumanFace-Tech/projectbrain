@@ -336,10 +336,13 @@ class ClaudeDispatchRefusalTests(ProjectCase):
             return real_run(argv, *args, **kwargs)
 
         with patch.dict(os.environ, environment):
-            for args in (
-                ("curate", "initial"),
-                ("curate", "initial", "--run", "--yes"),
-                ("curate", "initial", "--run"),
+            for args, expected in (
+                (("curate", "initial"), "unavailable"),
+                (
+                    ("curate", "initial", "--run", "--yes"),
+                    "Claude run requires --claude-policy",
+                ),
+                (("curate", "initial", "--run"), "unavailable"),
             ):
                 with (
                     self.subTest(args=args),
@@ -353,8 +356,9 @@ class ClaudeDispatchRefusalTests(ProjectCase):
                 ):
                     code, output = self.cli(*args)
                     self.assertEqual(code, 1, output)
-                    self.assertIn("unavailable", output)
-                    self.assertIn("No harness was launched", output)
+                    self.assertIn(expected, output)
+                    if expected == "unavailable":
+                        self.assertIn("No harness was launched", output)
                     run.assert_not_called()
                     for call in spawn.call_args_list:
                         called_argv = call.args[0] if call.args else []
@@ -392,7 +396,7 @@ class ClaudeDispatchRefusalTests(ProjectCase):
             "--yes",
         )
         self.assertEqual(code, 1, output)
-        self.assertIn("unavailable", output)
+        self.assertIn("Claude run requires --claude-policy", output)
         self.assertEqual((self.root / CONFIG_NAME).read_bytes(), before)
         self.assertEqual(load_config(self.root), Config())
         self.assertFalse((self.root / ".projectbrain.lock").exists())
