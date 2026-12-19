@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 1130" role="img" aria-labelledby="title desc">
+  <title id="title">Native and pb-driven curation routes</title>
+  <desc id="desc">The native route runs inside the harness with inherited harness permissions and without the Project Brain CLI guard, lock, or manifest. The pb-driven route checks inputs, asks for consent, takes a lock, writes a temporary manifest, launches the configured harness, and runs post-run lint. Model output from either route remains a draft for human review.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; fill: #202820; }
+    .panel { fill: #fff; stroke: #b7b9ac; stroke-width: 2; }
+    .green { fill: #e4f0e5; stroke: #34794c; stroke-width: 2; }
+    .blocked { fill: #f7e9e2; stroke: #a64b34; stroke-width: 2; }
+    .paper { fill: #f3f0e7; stroke: #b7b9ac; stroke-width: 2; }
+    .title { font-size: 26px; font-weight: 700; }
+    .body { font-size: 22px; }
+    .small { font-size: 20px; }
+    .arrow { fill: none; stroke: #34794c; stroke-width: 3; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#34794c"/>
+    </marker>
+  </defs>
+
+  <text class="title" x="30" y="45">Two curation routes</text>
+
+  <rect class="paper" x="25" y="75" width="550" height="455" rx="14"/>
+  <text class="title" x="50" y="120">Native invocation</text>
+  <text class="small" x="50" y="158">Run a native command inside the harness</text>
+  <rect class="panel" x="50" y="185" width="500" height="84" rx="12"/>
+  <text class="title" x="75" y="224">Harness command</text>
+  <text class="body" x="75" y="255">Active model + harness permissions</text>
+  <path class="arrow" d="M300 269V294" marker-end="url(#arrow)"/>
+  <rect class="panel" x="50" y="302" width="500" height="68" rx="12"/>
+  <text class="title" x="75" y="347">Curator AI</text>
+  <path class="arrow" d="M300 370V395" marker-end="url(#arrow)"/>
+  <rect class="green" x="50" y="403" width="500" height="68" rx="12"/>
+  <text class="title" x="75" y="448">Human review of the draft</text>
+  <rect class="blocked" x="50" y="481" width="500" height="58" rx="10"/>
+  <text class="small" x="68" y="518">No pb guard, lock, or manifest</text>
+
+  <path class="arrow" d="M300 539V579" marker-end="url(#arrow)"/>
+  <rect class="panel" x="25" y="587" width="550" height="480" rx="14"/>
+  <text class="title" x="50" y="632">pb-driven invocation</text>
+  <text class="small" x="50" y="670">CLI launches the configured harness</text>
+  <rect class="green" x="50" y="697" width="500" height="116" rx="12"/>
+  <text class="title" x="75" y="739">Guard + consent + lock</text>
+  <text class="body" x="75" y="778">Temporary manifest of eligible inputs</text>
+  <path class="arrow" d="M300 813V838" marker-end="url(#arrow)"/>
+  <rect class="panel" x="50" y="846" width="500" height="68" rx="12"/>
+  <text class="title" x="75" y="891">Curator AI</text>
+  <path class="arrow" d="M300 914V939" marker-end="url(#arrow)"/>
+  <rect class="green" x="50" y="947" width="500" height="100" rx="12"/>
+  <text class="title" x="75" y="989">Post-run lint</text>
+  <text class="body" x="75" y="1025">Then human review of the draft</text>
+
+  <text class="small" x="30" y="1098">Lint checks structure, not meaning.</text>
+</svg>

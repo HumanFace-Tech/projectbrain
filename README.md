@@ -4,6 +4,12 @@ Project Brain creates a small, Git-owned Markdown knowledge base for a software 
 
 The CLI initializes the knowledge directory, records explicitly approved summaries, checks a documented subset of Markdown, and can ask the selected harness to curate project evidence. It does not manage provider credentials, modify native harness settings, commit or push changes, or synchronize repositories.
 
+## Curation at a glance
+
+![Project Brain curation flow. The CLI guard blocks raw or private inputs; eligible evidence passes through consent and checks before the curator drafts knowledge for human review.](docs/project-brain-flow.svg)
+
+![Native invocation uses harness permissions without the Project Brain guard, lock, or manifest. The pb-driven route adds those checks and post-run lint; its model output still needs human review.](docs/curation-routes.svg)
+
 ## Requirements
 
 - Python 3.11 or later

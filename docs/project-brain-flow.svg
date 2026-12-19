@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 1000" role="img" aria-labelledby="title desc">
+  <title id="title">Project Brain curation flow</title>
+  <desc id="desc">Eligible project evidence and explicitly approved summaries enter pb curation. The CLI guard blocks any run while raw or private inputs are present, and does not send or move them. After checks and consent, pb takes a lock and writes a temporary manifest before launching the configured curator harness. The curator drafts knowledge pages for human review.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; fill: #202820; }
+    .panel { fill: #fff; stroke: #b7b9ac; stroke-width: 2; }
+    .green { fill: #e4f0e5; stroke: #34794c; stroke-width: 2; }
+    .blocked { fill: #f7e9e2; stroke: #a64b34; stroke-width: 2; }
+    .title { font-size: 26px; font-weight: 700; }
+    .body { font-size: 22px; }
+    .small { font-size: 20px; }
+    .arrow { fill: none; stroke: #34794c; stroke-width: 3; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#34794c"/>
+    </marker>
+  </defs>
+
+  <rect class="panel" x="30" y="35" width="540" height="120" rx="12"/>
+  <text class="title" x="55" y="75">Eligible inputs</text>
+  <text class="body" x="55" y="111">Project evidence and approved summaries</text>
+
+  <path class="arrow" d="M300 155V190" marker-end="url(#arrow)"/>
+  <rect class="green" x="30" y="198" width="540" height="276" rx="12"/>
+  <text class="title" x="55" y="240">pb curate --run</text>
+  <text class="body" x="55" y="280">Guard checks inputs before consent</text>
+  <text class="body" x="55" y="318">Consent, then exclusive run lock</text>
+  <text class="body" x="55" y="356">Guard checks again before the manifest</text>
+  <text class="body" x="55" y="394">Temporary manifest lists eligible inputs</text>
+  <rect class="blocked" x="48" y="409" width="504" height="50" rx="8"/>
+  <text class="small" x="64" y="441">Raw/private present? Block. Nothing sent or moved.</text>
+
+  <path class="arrow" d="M300 474V509" marker-end="url(#arrow)"/>
+  <rect class="panel" x="30" y="517" width="540" height="112" rx="12"/>
+  <text class="title" x="55" y="562">Configured curator harness</text>
+  <text class="body" x="55" y="599">AI drafts from eligible manifest inputs</text>
+
+  <path class="arrow" d="M300 629V664" marker-end="url(#arrow)"/>
+  <rect class="green" x="30" y="672" width="540" height="100" rx="12"/>
+  <text class="title" x="55" y="714">knowledge/</text>
+  <text class="body" x="55" y="750">Draft Markdown in the project Git repository</text>
+
+  <path class="arrow" d="M300 772V807" marker-end="url(#arrow)"/>
+  <rect class="panel" x="30" y="815" width="540" height="112" rx="12"/>
+  <text class="title" x="55" y="860">Human review</text>
+  <text class="body" x="55" y="894">Inspect diff and lint result</text>
+  <text class="body" x="55" y="919">before accepting</text>
+</svg>

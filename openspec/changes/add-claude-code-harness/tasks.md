@@ -18,7 +18,7 @@
 
 ## 3. Generic explainer
 
-- [ ] 3.1 Add generic SVG diagrams and README image links for the flow and native versus CLI-driven execution; verify accessibility, legibility and claims against implemented behavior.
+- [x] 3.1 Add generic SVG diagrams and README image links for the flow and native versus CLI-driven execution; verify accessibility, legibility and claims against implemented behavior. Evidence: XML and staged-link checks; visual review at 896px and 343px.
 
 ## 4. Integration
 
