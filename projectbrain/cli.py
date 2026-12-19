@@ -9,7 +9,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from types import ModuleType
 
-from . import __version__, inbox_journal, sensitivity_review
+from . import __version__, inbox_journal, sensitivity_publish, sensitivity_review
 from .claude_policy import (
     RequestedBinding,
     load_standing_policy,
@@ -183,7 +183,7 @@ def parser() -> argparse.ArgumentParser:
                                    help="start path inside the Git repository")
     review = commands.add_parser(
         "review",
-        help="private rewrite proposal and explicit approval; no publication",
+        help="private rewrite proposal, explicit approval, and approved publication",
     )
     review_actions = review.add_subparsers(dest="review_action")
     propose = review_actions.add_parser(
@@ -226,6 +226,15 @@ def parser() -> argparse.ArgumentParser:
         help="record an explicit rejection of one exact proposal",
     )
     reject.add_argument("proposal_id")
+    publish = review_actions.add_parser(
+        "publish",
+        help="archive the staged source and publish one approved rewrite",
+    )
+    publish.add_argument("proposal_id")
+    review_actions.add_parser(
+        "recover",
+        help="deterministically finish interrupted publications",
+    )
     for action_parser in review_actions.choices.values():
         action_parser.add_argument("--root", type=Path, default=argparse.SUPPRESS,
                                    help="start path inside the Git repository")
@@ -488,7 +497,8 @@ def review_command(args: argparse.Namespace, root: Path) -> int:
     action = getattr(args, "review_action", None)
     if action is None:
         raise ProjectBrainError(
-            "review needs an action: propose, preview, approve or reject"
+            "review needs an action: propose, preview, approve, reject, "
+            "publish or recover"
         )
     if action == "propose":
         if args.expected_destination == "absent":
@@ -585,6 +595,24 @@ def review_command(args: argparse.Namespace, root: Path) -> int:
             raise ProjectBrainError(result.reason)
         journal_print(result.manifest())
         return 0
+    if action == "publish":
+        result = sensitivity_publish.publish_approved(
+            root, args.proposal_id
+        )
+        if not result.ok:
+            raise ProjectBrainError(result.reason)
+        journal_print(result.manifest())
+        return 0
+    if action == "recover":
+        results = sensitivity_publish.recover_publications(root)
+        for result in results:
+            if not result.ok:
+                print(f"pb: {result.reason}", file=sys.stderr)
+        journal_print({
+            "root": str(root),
+            "recovered": [result.manifest() for result in results],
+        })
+        return 1 if any(not result.ok for result in results) else 0
     raise ProjectBrainError(f"unknown review action: {action}")
 
 

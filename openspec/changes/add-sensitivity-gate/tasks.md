@@ -8,7 +8,7 @@
 ## 2. Reviewed publication
 
 - [x] 2.1 Implement a private generic rewrite proposal and explicit approval binding exact wording, source version, destination and destination state; test rejection, tampering and stale approval without model calls. Evidence: synthetic review tests and security review; generic wording remains a human judgment and no publication is enabled.
-- [ ] 2.2 Implement non-overwriting private archival and recoverable publication with content-free records; test interrupted operations and ensure raw data is never deleted.
+- [x] 2.2 Implement non-overwriting private archival and recoverable publication with content-free records; test interrupted operations and ensure raw data is never deleted. Evidence: synthetic publication and recovery tests, Ruff and security review; structural lint does not validate the candidate as a prospective shelf page.
 
 ## 3. Shelf safeguards and review
 
