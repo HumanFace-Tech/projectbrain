@@ -650,5 +650,163 @@ class SharedClassificationTests(InboxCase):
         self.assertEqual(record.reason, "duplicate receipt id")
 
 
+class UniquenessEvidenceTests(InboxCase):
+    def test_one_receipt_id_is_reported_as_unique(self) -> None:
+        receipt = capture(self.root, "Approved summary", [])
+        scan = classify_inbox(self.root, Config())
+        record = next(item for item in scan.inputs if item.path == self.relative(receipt))
+        evidence = ingestion.receipt_uniqueness(scan, record.input_id)
+        self.assertEqual(evidence.receipt_id, record.input_id)
+        self.assertEqual(evidence.occurrences, 1)
+        self.assertEqual(evidence.digest, record.digest)
+        self.assertTrue(evidence.complete)
+
+    def test_a_duplicate_receipt_id_is_reported_as_not_unique(self) -> None:
+        receipt = capture(self.root, "Approved summary", [])
+        duplicate = self.root / "knowledge/inbox/duplicate.md"
+        duplicate.write_bytes(receipt.read_bytes())
+        scan = classify_inbox(self.root, Config())
+        record = next(item for item in scan.inputs if item.path == self.relative(receipt))
+        evidence = ingestion.receipt_uniqueness(scan, record.input_id)
+        self.assertEqual(evidence.occurrences, 2)
+        self.assertIsNone(evidence.digest)
+
+    def test_an_unknown_receipt_id_is_reported_as_not_observed(self) -> None:
+        scan = classify_inbox(self.root, Config())
+        evidence = ingestion.receipt_uniqueness(
+            scan, "capture-deadbeef-0000-4000-8000-000000000000"
+        )
+        self.assertEqual(evidence.occurrences, 0)
+        self.assertIsNone(evidence.digest)
+
+    def test_a_truncated_scan_cannot_attest_uniqueness(self) -> None:
+        capture(self.root, "First summary", [])
+        capture(self.root, "Second summary", [])
+        with patch("projectbrain.ingestion.MAX_INBOX_ENTRIES", 2):
+            scan = classify_inbox(self.root, Config())
+        self.assertFalse(scan.complete)
+        record = next(item for item in scan.inputs if item.input_id)
+        evidence = ingestion.receipt_uniqueness(scan, record.input_id)
+        self.assertFalse(evidence.complete)
+
+    def test_a_malformed_receipt_candidate_makes_evidence_incomplete(self) -> None:
+        receipt = capture(self.root, "Approved summary", [])
+        candidate = self.write_text(
+            "knowledge/inbox/capture-deadbeef-0000-4000-8000-000000000001.md",
+            "no frontmatter\n",
+        )
+        scan = classify_inbox(self.root, Config())
+        record = next(
+            item for item in scan.inputs if item.path == self.relative(receipt)
+        )
+        blocked = next(
+            item for item in scan.inputs if item.path == self.relative(candidate)
+        )
+        self.assertTrue(scan.complete)
+        self.assertEqual(blocked.kind, "receipt")
+        self.assertIsNone(blocked.input_id)
+        evidence = ingestion.receipt_uniqueness(scan, record.input_id)
+        self.assertEqual(evidence.occurrences, 1)
+        self.assertFalse(evidence.complete)
+
+    def test_an_oversized_receipt_candidate_makes_evidence_incomplete(self) -> None:
+        receipt = capture(self.root, "Approved summary", [])
+        candidate = self.write_text(
+            "knowledge/inbox/capture-deadbeef-0000-4000-8000-000000000002.md",
+            "a" * 1000,
+        )
+        with patch("projectbrain.ingestion.MAX_INPUT_BYTES", 512):
+            scan = classify_inbox(self.root, Config())
+        record = next(
+            item for item in scan.inputs if item.path == self.relative(receipt)
+        )
+        blocked = next(
+            item for item in scan.inputs if item.path == self.relative(candidate)
+        )
+        self.assertTrue(scan.complete)
+        self.assertEqual(blocked.kind, "receipt")
+        self.assertEqual(blocked.reason, "oversized input")
+        self.assertIsNone(blocked.input_id)
+        evidence = ingestion.receipt_uniqueness(scan, record.input_id)
+        self.assertEqual(evidence.occurrences, 1)
+        self.assertFalse(evidence.complete)
+
+    def test_a_symlinked_receipt_candidate_makes_evidence_incomplete(self) -> None:
+        receipt = capture(self.root, "Approved summary", [])
+        outside = self.base / "outside.md"
+        outside.write_text("outside\n", encoding="utf-8")
+        candidate = (
+            self.root
+            / "knowledge/inbox/capture-deadbeef-0000-4000-8000-000000000003.md"
+        )
+        candidate.symlink_to(outside)
+        scan = classify_inbox(self.root, Config())
+        record = next(
+            item for item in scan.inputs if item.path == self.relative(receipt)
+        )
+        blocked = next(
+            item for item in scan.inputs if item.path == self.relative(candidate)
+        )
+        self.assertTrue(scan.complete)
+        self.assertEqual(blocked.kind, "receipt")
+        self.assertEqual(blocked.reason, "symlinked input")
+        self.assertIsNone(blocked.input_id)
+        evidence = ingestion.receipt_uniqueness(scan, record.input_id)
+        self.assertEqual(evidence.occurrences, 1)
+        self.assertFalse(evidence.complete)
+
+    def test_an_invalid_receipt_id_is_a_caller_error(self) -> None:
+        scan = classify_inbox(self.root, Config())
+        with self.assertRaises(ValueError):
+            ingestion.receipt_uniqueness(scan, "not-a-receipt-id")
+
+    def test_a_non_text_receipt_id_is_a_type_error(self) -> None:
+        scan = classify_inbox(self.root, Config())
+        with self.assertRaises(TypeError):
+            ingestion.receipt_uniqueness(scan, None)
+
+    def test_a_scan_is_required(self) -> None:
+        with self.assertRaises(TypeError):
+            ingestion.receipt_uniqueness(
+                object(), "capture-deadbeef-0000-4000-8000-000000000000"
+            )
+
+    def test_invalid_evidence_values_are_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            ingestion.UniquenessEvidence("not-a-receipt-id", 1, None, True)
+        with self.assertRaises(ValueError):
+            ingestion.UniquenessEvidence(
+                "capture-deadbeef-0000-4000-8000-000000000000", -1, None, True
+            )
+        with self.assertRaises(ValueError):
+            ingestion.UniquenessEvidence(
+                "capture-deadbeef-0000-4000-8000-000000000000", 1, "nope", True
+            )
+        with self.assertRaises(TypeError):
+            ingestion.UniquenessEvidence(
+                "capture-deadbeef-0000-4000-8000-000000000000", 1, None, "yes"
+            )
+        with self.assertRaises(ValueError):
+            ingestion.UniquenessEvidence(
+                "capture-deadbeef-0000-4000-8000-000000000000",
+                2,
+                "0" * 64,
+                True,
+            )
+        with self.assertRaises(ValueError):
+            ingestion.UniquenessEvidence(
+                "capture-deadbeef-0000-4000-8000-000000000000",
+                0,
+                "0" * 64,
+                True,
+            )
+
+    def test_one_occurrence_without_digest_is_incomplete(self) -> None:
+        evidence = ingestion.UniquenessEvidence(
+            "capture-deadbeef-0000-4000-8000-000000000000", 1, None, True
+        )
+        self.assertFalse(evidence.complete)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,7 +19,19 @@ An existing private directory is used only when it is private. Its mode is
 never changed: a staging or archive directory that is readable by group or
 others fails closed instead of being repaired.
 
-and marks the evidence incomplete when the scan was truncated.
+Bytes that were read elsewhere are classified by :func:`classify_bytes`, so
+a snapshot of one file and the inbox scan describe that file the same way.
+The duplicate scan stays with the scan: one file cannot know that another
+entry carries the same receipt ID. A host that needs that knowledge asks
+for it with :func:`receipt_uniqueness`, which reports what one scan observed
+and marks the evidence incomplete when the scan was truncated or left a
+receipt ID unresolved.
+
+The Git checks that confirm private storage is untracked and ignored run with
+a copy of the ambient environment from which the variables that redirect Git
+at another repository, index or object store and the variables that inject
+Git configuration are removed. They therefore always inspect the repository
+that contains the worktree, and no process-global environment is changed.
 """
 
 from __future__ import annotations
@@ -58,9 +70,11 @@ __all__ = [
     "PrivateStoragePreflight",
     "RawAccessDecision",
     "StagingResult",
+    "UniquenessEvidence",
     "archive_relative_path",
     "classify_bytes",
     "classify_inbox",
+    "git_environment",
     "legacy_staged_relative_path",
     "preflight_archive",
     "preflight_inbox",
@@ -69,6 +83,7 @@ __all__ = [
     "private_directory_error",
     "private_ignore_reason",
     "raw_input_id",
+    "receipt_uniqueness",
     "stage_raw_input",
     "staged_relative_path",
     "verify_input_digest",
@@ -123,6 +138,51 @@ class InboxPreflight:
     truncated: bool = False
     reason: str = ""
     bounds: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class UniquenessEvidence:
+    """Host-observed evidence that one receipt ID occurs once in the inbox.
+
+    The evidence is a point-in-time attestation that a host collected from
+    an inbox scan. It records how many inbox entries carried the receipt ID,
+    the digest of that entry when there is exactly one, and whether the scan
+    was complete. A truncated scan cannot attest that no other entry carries
+    the same receipt ID, so it is reported as incomplete.
+
+    The evidence is a claim, not a proof. A caller that never scanned can
+    still build one, so every consumer has to treat it as an attestation and
+    has to keep the race it describes in view. The constructor checks only
+    the shape and internal consistency of the claim; it does not authenticate
+    who collected it.
+    """
+
+    receipt_id: str
+    occurrences: int
+    digest: str | None = None
+    complete: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.receipt_id, str):
+            raise TypeError("receipt_id must be text")
+        if not RECEIPT_ID.fullmatch(self.receipt_id):
+            raise ValueError("receipt_id must be a receipt id")
+        if not isinstance(self.occurrences, int) or isinstance(
+            self.occurrences, bool
+        ):
+            raise TypeError("occurrences must be a count")
+        if self.occurrences < 0:
+            raise ValueError("occurrences must be a non-negative count")
+        if not isinstance(self.complete, bool):
+            raise TypeError("complete must be a boolean")
+        if self.digest is not None and not isinstance(self.digest, str):
+            raise TypeError("digest must be text")
+        if self.digest is not None and not _SHA256.fullmatch(self.digest):
+            raise ValueError("digest must be a lowercase sha-256 hex digest")
+        if self.digest is not None and self.occurrences != 1:
+            raise ValueError("digest requires exactly one occurrence")
+        if self.occurrences == 1 and self.digest is None:
+            object.__setattr__(self, "complete", False)
 
 
 @dataclass(frozen=True)
@@ -359,6 +419,40 @@ def classify_bytes(
             return _classify_receipt(relative, text, digest, size)
     return InboxInput(relative, "raw", "pending", raw_input_id(relative),
                       digest, "", size)
+
+
+def receipt_uniqueness(preflight: InboxPreflight, receipt_id: str) -> UniquenessEvidence:
+    """Report the host-observed uniqueness of one receipt ID.
+
+    The count comes from a scan of the inbox, so the scan stays with the
+    host and the caller never has to trust a second, hidden read. A scan
+    that was truncated or that failed cannot attest that no other entry
+    carries the same receipt ID, and neither can a scan that contains a
+    receipt-like entry whose ID could not be resolved. Both cases are
+    reported as incomplete.
+    """
+    if not isinstance(preflight, InboxPreflight):
+        raise TypeError("a scanned inbox is required")
+    if not isinstance(receipt_id, str):
+        raise TypeError("receipt_id must be text")
+    if not RECEIPT_ID.fullmatch(receipt_id):
+        raise ValueError("receipt_id must be a receipt id")
+    matches = [
+        item
+        for item in preflight.inputs
+        if item.kind == "receipt" and item.input_id == receipt_id
+    ]
+    occurrences = len(matches)
+    digest = matches[0].digest if occurrences == 1 else None
+    complete = preflight.complete
+    if occurrences == 1 and digest is None:
+        complete = False
+    if any(
+        item.kind == "receipt" and not item.input_id
+        for item in preflight.inputs
+    ):
+        complete = False
+    return UniquenessEvidence(receipt_id, occurrences, digest, complete)
 
 
 def verify_input_digest(root: Path, relative_path: str, expected_digest: str) -> None:
