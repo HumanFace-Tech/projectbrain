@@ -52,6 +52,9 @@
 
 ## Execution and handoff
 
+- 2026-12-19: Cross-harness asset tests check the current non-recursion and
+  manual-fallback guidance as text only. They do not enforce prompts or verify
+  a post-capture admission workflow; task 6.4 remains open.
 - 2026-12-19: The committed snapshot at `744875a` passed 1,177 offline tests
   and Ruff in a disposable checkout with a synthetic Git baseline. A source
   review corrected installer guidance and documented that the PEX builder reads
