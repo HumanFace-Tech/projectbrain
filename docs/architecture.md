@@ -15,6 +15,7 @@ Project Brain CLI
   validation.py               bounded local structural checks
   installer.py                safe copies of packaged assets
   curation.py                 prompt, input selection, harness subprocess, lock, lint
+  sensitivity.py / sensitivity_gate.py   bounded classification and the capture hold
   safepath.py / errors.py      Git root and path safety
 
 Selected harness (OpenCode, Hermes, or Claude Code)

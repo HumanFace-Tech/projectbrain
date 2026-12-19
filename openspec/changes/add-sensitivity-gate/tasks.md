@@ -2,7 +2,7 @@
 
 ## 1. Sensitivity and private intake
 
-- [ ] 1.1 Implement fail-closed sensitivity handling for the specified categories, name-plus-evaluation and uncertainty; verify synthetic sensitive and uncertain cases remain held and never auto-file.
+- [x] 1.1 Implement fail-closed sensitivity handling for the specified categories, name-plus-evaluation and uncertainty; verify synthetic sensitive and uncertain cases remain held and never auto-file. Evidence: `projectbrain/sensitivity_gate.py` holds detected categories and uncertain scans on the capture route, `tests/test_sensitivity_gate.py` covers every category, name-plus-evaluation, uncertainty, content-free refusals and the unchanged legacy receipt route; the hold is a bounded heuristic, and legacy receipt admission, curation selection and native routes stay uncovered.
 - [ ] 1.2 Verify staging and retention require ignored, untracked private storage, preserve source data and fail closed on unsafe paths; document the private boundary and test synthetic failures.
 
 ## 2. Reviewed publication
@@ -19,9 +19,15 @@
 
 ## Handoff
 
+- The capture route holds sensitive material: `pb capture` scans the prose
+  fields of a capture, and detected categories or an uncertain scan fail with
+  a content-free reason before any receipt is written. A capture with no
+  detected category is written; that is the operator's own summary, not a
+  safety finding. Evidence paths are not prose. Legacy receipt admission,
+  curation selection and native invocation remain outside this gate.
 - Additive offline sensitivity assessment and private byte-intake primitives
   have synthetic coverage and security review. They do not authorize any input
-  or enforce a gate on existing capture, native invocation, or curation paths.
+  and do not gate legacy receipts, native invocation, or curation selection.
   No task is complete until its full behavior is implemented and verified.
 - An offline approval-binding primitive distinguishes absent and present
   destination states and binds candidate bytes, source and destination. The

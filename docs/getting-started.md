@@ -91,7 +91,7 @@ After `pb init` succeeds, or after `pb install` succeeds and writes files, the C
   approval and `--run`.
 ```
 
-Receipt capture requires documented operator opt-in for this project and should stay scoped to the current task. `pb capture` records an approved summary as a pending inbox item; it does not start curation. `pb curate inbox` is the manual curation route. Automatic admission and worker dispatch are outside v1.
+Receipt capture requires documented operator opt-in for this project and should stay scoped to the current task. `pb capture` records an approved summary as a pending inbox item; it does not start curation. It scans the prose fields of the capture first and refuses to write material that matches a sensitive category or whose sensitivity cannot be determined. The refusal names the category and never repeats the captured text. `pb curate inbox` is the manual curation route. Automatic admission and worker dispatch are outside v1.
 
 New receipts record a host `captured_at` UTC timestamp, and `pb capture` shares the curation lock with `pb curate inbox` so capture cannot run concurrently with manual curation. Existing receipts remain usable with their original UUIDs and files without timestamp migration or backfill. For supported CLI harnesses, `pb curate inbox` previews pending items; `pb curate inbox --run` requests separate confirmation before running. In non-interactive use, `--yes` supplies that confirmation and should only be used after reviewing the plan.
 

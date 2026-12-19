@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
+from . import sensitivity_gate
 from .errors import ProjectBrainError, git_root, git_run
 from .installer import literal_text
 from .safepath import (
@@ -437,6 +438,13 @@ def capture(
     status: str | None = None,
     provenance: str | None = None,
 ) -> Path:
+    """Write one operator-approved capture into the shared knowledge inbox.
+
+    The prose fields are scanned before anything is written. Material that
+    matches a sensitive category, and material whose sensitivity cannot be
+    determined, is held instead of written: the capture fails with a
+    content-free reason and no receipt is created.
+    """
     kind_value = _capture_single_line(
         CAPTURE_DEFAULT_KIND if kind is None else kind, "kind"
     )
@@ -450,6 +458,15 @@ def capture(
             root, summary, sources, kind=kind_value, rationale=rationale_value,
             status=status_value, provenance=provenance_value,
         )
+        hold = sensitivity_gate.capture_hold([
+            summary,
+            rationale_value,
+            status_value,
+            kind_value,
+            provenance_value,
+        ])
+        if hold.held:
+            raise ProjectBrainError(hold.message())
         captured_at = _capture_timestamp()
         identity = f"capture-{uuid.uuid4()}"
         title = summary.strip().splitlines()[0][:120]
