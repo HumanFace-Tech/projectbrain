@@ -21,11 +21,14 @@ Storage
 State lives under the repository Git directory, in ``projectbrain/`` resolved
 through Git for the current worktree. A linked worktree has its own Git
 directory, so it has its own history file; the main worktree and every linked
-worktree do not share run records. The directory chain is walked
-descriptor-relative from the filesystem root with
-``O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC`` and identity checks, and the state
-directory and entries are opened relative to that descriptor without following
-symlinks.
+worktree do not share run records. The Git lookup runs with a copy of the
+ambient environment from which the variables that redirect Git at another
+repository, index or object store and the variables that inject Git
+configuration are removed, so it always resolves the repository that
+contains the worktree and no process-global environment is changed. The
+directory chain is walked descriptor-relative from the filesystem root with ``O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC`` and identity
+checks, and the state directory and entries are opened relative to that
+descriptor without following symlinks.
 
 The state directory is created with mode ``0700`` and the JSON file and lock
 file with mode ``0600``. A newly created directory or file is corrected with
@@ -117,6 +120,8 @@ import stat as stat_module
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .errors import git_environment
 
 __all__ = [
     "HISTORY_VERSION",
@@ -968,12 +973,13 @@ def _git(args: list[str], cwd: Path) -> str | None:
             capture_output=True,
             check=False,
             timeout=_GIT_TIMEOUT_SECONDS,
+            env=git_environment(),
         )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return None
     if proc.returncode != 0:
         return ""
-    text = proc.stdout.decode("utf-8", "replace")
+    text = proc.stdout.decode("utf-8", "surrogateescape")
     return text.removesuffix("\n")
 
 

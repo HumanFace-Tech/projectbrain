@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path, PurePosixPath
 
-from .errors import ProjectBrainError
+from .errors import ProjectBrainError, git_environment
 from .repository import CURATION_MANIFEST_PREFIX, secret_name
 from .safepath import safe_relative
 
@@ -490,6 +490,7 @@ def _git(args: list[str], cwd: Path,
         return subprocess.run(
             ["git", *args], cwd=str(cwd), input=payload,
             capture_output=True, check=False, timeout=GIT_TIMEOUT_SECONDS,
+            env=git_environment(),
         )
     except FileNotFoundError as exc:
         raise ProjectBrainError("git executable not found on PATH") from exc
@@ -501,7 +502,7 @@ def _git(args: list[str], cwd: Path,
 
 def _worktree(root: Path) -> Path:
     proc = _git(["rev-parse", "--show-toplevel"], root)
-    out = proc.stdout.decode("utf-8", "replace").strip()
+    out = proc.stdout.decode("utf-8", "surrogateescape").strip()
     if proc.returncode or not out:
         raise ProjectBrainError(f"discovery requires a Git repository: {root}")
     return Path(os.path.realpath(out))
@@ -513,7 +514,7 @@ def _git_ignored(worktree: Path, paths: list[str]) -> set[str]:
     payload = b"\0".join(os.fsencode(path) for path in paths) + b"\0"
     proc = _git(["check-ignore", "--stdin", "-z"], worktree, payload)
     if proc.returncode not in (0, 1):
-        detail = proc.stderr.decode("utf-8", "replace").strip()
+        detail = proc.stderr.decode("utf-8", "surrogateescape").strip()
         raise ProjectBrainError(f"git check-ignore failed: {detail}")
     return {os.fsdecode(part) for part in proc.stdout.split(b"\0") if part}
 

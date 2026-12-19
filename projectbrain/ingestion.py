@@ -35,7 +35,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import repository
-from .errors import ProjectBrainError
+from .errors import ProjectBrainError, git_environment
 from .repository import Config, check_config
 from .safepath import path_is_escaping, preflight_file, safe_relative
 from .validation import metadata
@@ -1005,6 +1005,7 @@ def _git_preflight_run(
             capture_output=True,
             check=False,
             timeout=GIT_TIMEOUT_SECONDS,
+            env=git_environment(),
         )
     except FileNotFoundError as exc:
         raise ProjectBrainError("git executable not found on PATH") from exc
@@ -1048,7 +1049,7 @@ def _private_worktree(root: Path) -> tuple[Path | None, str]:
         return None, str(exc)
     if proc.returncode != 0:
         return None, "repository is not a Git worktree"
-    output = proc.stdout.decode("utf-8", "replace").strip()
+    output = proc.stdout.decode("utf-8", "surrogateescape").strip()
     if not output:
         return None, "repository is not a Git worktree"
     worktree = Path(os.path.realpath(output))
