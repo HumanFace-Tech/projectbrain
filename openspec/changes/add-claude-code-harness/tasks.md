@@ -13,7 +13,7 @@
 - [ ] 2.2 Implement checked standing policy for model and actual destination authorization; verify missing, malformed, mismatched and changed policy fail before dispatch without interaction.
 - [ ] 2.3 Add Claude dispatch with strict allowlist, isolated configuration and existing guard, lock, manifest, post-lint and run history; verify fake harness invocation and all refusal and cleanup paths. If actual endpoint or capability cannot be established, leave dispatch unavailable.
 - [x] 2.4 Update selection validation, CLI and wizard for Claude without changing OpenCode or Hermes behavior; verify configuration precedence and unknown-harness rejection. Evidence: staged-snapshot suites (209 tests), Ruff and targeted review; Claude dispatch remains refused.
-- [x] 2.5 Document native and CLI boundaries, policy, environment credentials, support and limitations; verify examples without model calls. Evidence: `docs/integrations.md`, headless verification record and 31 selection tests; no standing policy or Claude dispatch is claimed as integrated.
+- [x] 2.5 Document native and CLI boundaries, policy, environment credentials, support and limitations; verify examples without model calls. Evidence: `docs/integrations.md`, headless verification record and selection tests; the requested-binding policy preflight does not authorize Claude dispatch.
 - [ ] 2.6 Review consent, permissions and execution as one feature and rerun affected tests.
 
 ## 3. Generic explainer
@@ -26,7 +26,7 @@
 
 ## Execution and handoff
 
-- The committed snapshot at `1766686` passed 1,163 offline tests with sandbox checks required, Ruff, wheel lifecycle and strict OpenSpec validation in a disposable checkout with a synthetic Git baseline. This does not verify the deferred prototypes or complete the integration gate.
+- The committed snapshot at `69592ab` passed 1,173 offline tests, Ruff, offline wheel lifecycle and strict OpenSpec validation in a disposable checkout with a synthetic Git baseline. `PB_REQUIRE_SANDBOX=1` was set but is not referenced by tracked code and does not establish that sandbox checks were required. This does not verify the deferred prototypes or complete the integration gate.
 - Tasks 2.2–2.3 remain blocked: a written policy and fake executable do not establish that the actual Claude request uses the approved endpoint and model. The required runtime/egress decision is recorded in `BLOCKERS.md`; no production Claude dispatch is enabled.
 - Claude `--run --yes` can check an explicitly requested policy binding offline,
   including policy revalidation, but a match still refuses dispatch. This does

@@ -52,10 +52,12 @@
 
 ## Execution and handoff
 
-- 2026-12-19: The committed snapshot at `1766686` passed 1,163 offline tests
-  with sandbox checks required, Ruff, wheel lifecycle and strict OpenSpec
+- 2026-12-19: The committed snapshot at `1766686` passed 1,163 offline tests,
+  Ruff, wheel lifecycle and strict OpenSpec
   validation in a disposable checkout with a synthetic Git baseline. This does
   not verify the deferred prototypes or the locked-wheel artifact audit.
+  `PB_REQUIRE_SANDBOX=1` was set but is not referenced by tracked code and does
+  not establish that sandbox checks were required.
 - 2026-12-19: The worker admission evaluator and sealed snapshot helpers are
   offline preparation primitives only. They do not authorize or perform
   dispatch. Task 6.3 remains open: shared locking, durable quiet/cooldown state,
