@@ -25,6 +25,7 @@ BACKUP_PREFIX = ".projectbrain-migration-backup-"
 BACKUP_MANIFEST = "manifest.json"
 BACKUP_MANIFEST_VERSION = 1
 MAX_SNAPSHOT_BYTES = 1_000_000
+MIGRATION_HARNESSES = ("opencode", "claude")
 
 
 class MigrationError(ProjectBrainError):
@@ -266,9 +267,11 @@ def _relative_destination(resolved_profile: Path, destination: Path) -> Path:
 
 
 def migration_plan(plan: InstallPlan) -> MigrationPlan:
-    """Read-only snapshot of the pinned Claude install plan and its targets."""
-    if plan.harness != "claude":
-        raise MigrationError("migration is only supported for --harness claude")
+    """Read-only snapshot of the pinned harness install plan and its targets."""
+    if plan.harness not in MIGRATION_HARNESSES:
+        raise MigrationError(
+            "migration is only supported for --harness opencode or claude"
+        )
     try:
         resolved = resolve_profile(plan.requested_profile)
     except ProjectBrainError as exc:
@@ -353,8 +356,9 @@ def migration_preview(plan: MigrationPlan) -> list[str]:
 
 def migration_confirmation(plan: MigrationPlan) -> str:
     counts = plan.counts
+    name = HARNESS_NAMES[plan.harness]
     return (
-        f"Back up and replace {counts['differing']} differing Claude Code asset "
+        f"Back up and replace {counts['differing']} differing {name} asset "
         f"file(s) and install {counts['missing']} missing file(s)?"
     )
 
@@ -1009,8 +1013,10 @@ def apply_migration(
     """
     if not confirmed:
         raise MigrationError("migration requires explicit confirmation")
-    if plan.harness != "claude":
-        raise MigrationError("migration is only supported for --harness claude")
+    if plan.harness not in MIGRATION_HARNESSES:
+        raise MigrationError(
+            "migration is only supported for --harness opencode or claude"
+        )
     to_publish = [item for item in plan.files if item.state != "identical"]
     differing = [item for item in plan.files if item.state == "differing"]
     total = len(to_publish)

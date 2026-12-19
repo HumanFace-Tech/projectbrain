@@ -282,6 +282,7 @@ class ClaudeInstallCase(unittest.TestCase):
             {opencode_profile / relative for relative in shared} | {
                 opencode_profile / "commands/curate.md",
                 opencode_profile / "agents/project-brain-curator.md",
+                opencode_profile / "agents/project-brain.md",
             },
         )
         claude_profile = self.home / ".claude"

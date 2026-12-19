@@ -63,13 +63,13 @@ class InstallFlowE2ETests(unittest.TestCase):
 
     def test_fresh_install_then_no_confirmation_when_up_to_date(self) -> None:
         output = self.run_install("y")
-        self.assertIn("📦 OpenCode — ready to install (19 files)", output)
-        for label, count in (("skills/project-brain/", 17), ("commands/", 1), ("agents/", 1)):
+        self.assertIn("📦 OpenCode — ready to install (20 files)", output)
+        for label, count in (("skills/project-brain/", 17), ("commands/", 1), ("agents/", 2)):
             self.assertIn(f"{label} → {self.profile / label} ({count} files)", output)
         self.assertEqual(output.count(" → "), 3)
-        self.assertIn("Installed 19 files.", output)
+        self.assertIn("Installed 20 files.", output)
         files = [path for path in self.profile.rglob("*") if path.is_file()]
-        self.assertEqual(len(files), 19)
+        self.assertEqual(len(files), 20)
         before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in files}
 
         output = self.run_install(None)

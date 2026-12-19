@@ -81,7 +81,7 @@ def parser() -> argparse.ArgumentParser:
     install.add_argument(
         "--migrate",
         action="store_true",
-        help="explicitly back up and replace differing Claude Code asset files",
+        help="explicitly back up and replace differing managed asset files",
     )
     for command in ("init", "configure", "curate"):
         item = commands.add_parser(command)
@@ -194,9 +194,13 @@ def confirm(question: str) -> bool:
 def install_command(args: argparse.Namespace) -> int:
     if args.migrate:
         if args.harness is None:
-            raise ProjectBrainError("--migrate requires an explicit --harness claude")
-        if args.harness != "claude":
-            raise ProjectBrainError("--migrate is only supported for --harness claude")
+            raise ProjectBrainError(
+                "--migrate requires an explicit --harness claude or opencode"
+            )
+        if args.harness not in ("opencode", "claude"):
+            raise ProjectBrainError(
+                "--migrate is only supported for --harness claude or opencode"
+            )
     if args.harness is None:
         if args.yes or args.dry_run:
             raise ProjectBrainError("choose an explicit --harness opencode|hermes|claude")

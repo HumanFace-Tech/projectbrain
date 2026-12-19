@@ -167,10 +167,16 @@ no-ops, and refuses to overwrite a file that differs. See
 | Situation | Rollback |
 | --- | --- |
 | The install refused a conflicting file | Nothing was written. Keep or remove the customized file, then run the install again. |
-| The installed assets should be gone | Remove the `skills/project-brain`, `commands/curate.md`, and `agents/project-brain-curator.md` entries the install created, then run the install again to recreate them. |
+| The installed assets should be gone | Manually remove only the `skills/project-brain`, `commands/curate.md`, `agents/project-brain.md`, and `agents/project-brain-curator.md` entries that belong to this install. Review each path first; do not delete the whole profile or its `commands/` or `agents/` directories. The lifecycle test verifies removal and reinstall only in its synthetic profile. |
 | The artifact itself should be replaced | Keep the earlier `pb.pex` and its `pb.pex.sha256` and copy them back over the current ones. |
 | A project was initialized by mistake | `pb init` creates `.projectbrain.toml` and missing knowledge control files, and preserves existing content. Compare the project with its pre-init state (for example, inspect `git diff` and any pre-init inventory) to identify files that this invocation created. Remove only files confirmed to have been created by it, after checking that no one has changed or added content since. Never delete the whole knowledge directory, which may have existed before initialization or contain later human work. This is manual cleanup, not a product rollback. |
 
+For OpenCode, the managed paths include `skills/project-brain/`,
+`commands/curate.md`, `agents/project-brain.md`, and
+`agents/project-brain-curator.md`.
+There is no updater or uninstaller. The refusal behavior is tested with a
+synthetic profile; replacement and removal instructions below are manual
+operator procedures, not a product rollback guarantee.
 ## Limits
 
 - The artifact is not signed. `pb.pex.sha256` is the only integrity record, and

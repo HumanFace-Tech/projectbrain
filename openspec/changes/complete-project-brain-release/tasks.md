@@ -37,7 +37,7 @@
 
 ## 6. Curator execution
 
-- [ ] 6.1 Separate the OpenCode primary Project Brain agent from the worker while preserving manual CLI and Hermes native skill use. Prove upgrade preview, conflict refusal, cancellation, and rollback with fake homes (PB-020; depends on 5.1).
+- [x] 6.1 Separate the OpenCode primary Project Brain agent from the worker while preserving manual CLI and Hermes native skill use. Prove upgrade preview, conflict refusal, cancellation, and rollback with fake homes (PB-020; depends on 5.1). Evidence: 162 staged-snapshot tests and wheel lifecycle; backups support operator-controlled restoration, not automatic rollback. OpenCode v2.5.1 isolated discovery verified parsing only, not invocation or model behavior.
 - [ ] 6.2 Verify route capability and model provenance; test native inheritance versus an explicitly pinned CLI/worker model, then enable only a verified route and report manual fallback on unsupported versions (PB-002/PB-022).
 - [ ] 6.3 Implement and test opt-in admission, threshold, budgets, quiet period, cooldown, shared lock, cancellation, immutable snapshots, and pending/manual fallback. Verify no child dispatch for empty, disabled, busy, unsupported or over-budget cases (PB-028; depends on 3.5, 4.1 and 6.2).
 - [ ] 6.4 Wire the opted-in agent workflow to a separate admission check after receipt capture. Verify capture remains inexpensive, no recursive launch is possible, and bundled commands, skills and snippets match actual route capability (PB-021; depends on 5.2 and 6.3).

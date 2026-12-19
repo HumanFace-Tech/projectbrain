@@ -6,7 +6,7 @@ Project Brain distributes one shared skill and thin harness adapters. The shared
 
 In a terminal, `pb install` detects whether `opencode` and `hermes` executables are on `PATH`, reports the expected profile directory and whether it exists, and offers the detected destinations in an inline checkbox list. Use arrow keys to move, Space to toggle, and Enter to continue. Select one or more harnesses, review the complete file plans, then confirm; the final confirmation defaults to No. Use `--dry-run` to preview and `--home` with a disposable fake home for tests. For automation, `--harness` selects one target per invocation.
 
-The installer copies the skill directory, including templates and references. For OpenCode it also copies the `/curate` command and curator agent. It does not edit native configuration or permissions. Files are installation snapshots. Existing identical files are left alone; files with differing contents cause the installer to stop rather than overwrite. There is no automatic upgrade or rollback operation.
+The installer copies the skill directory, including templates and references. For OpenCode it also copies the `/curate` command, the `project-brain` primary agent, and the `project-brain-curator` subagent. It does not edit native configuration or permissions. Files are installation snapshots. Existing identical files are left alone; files with differing contents cause the installer to stop rather than overwrite. There is no automatic upgrade or rollback operation.
 
 ## OpenCode
 
@@ -17,9 +17,36 @@ pb install --harness opencode --dry-run
 pb install --harness opencode
 ```
 
-The skill installs under the OpenCode profile's `skills/project-brain/`. The other assets install under `commands/curate.md` and `agents/project-brain-curator.md`. Invoke the command as `/curate initial`; supported modes are `initial`, `inbox`, `changes`, `lint`, and `full`.
+The skill installs under the OpenCode profile's `skills/project-brain/`. The command installs at `commands/curate.md`; the agents install at `agents/project-brain.md` and `agents/project-brain-curator.md`. Invoke the command as `/curate initial`; supported modes are `initial`, `inbox`, `changes`, `lint`, and `full`.
 
-The bundled command delegates to the curator agent and instructs it to use the shared `project-brain` skill. Native execution uses the currently active OpenCode model. The `.projectbrain.toml` model field applies only when the Python CLI launches `opencode run`.
+The installer also installs `agents/project-brain.md` as the `project-brain` primary agent. Use that agent for knowledge queries and explicitly approved session capture. It directs curation requests to `/curate` or the manual `pb curate` CLI; capture does not dispatch a worker or start curation automatically.
+
+The `/curate` command names `project-brain-curator` as its agent; that agent declares `mode: subagent` and uses the shared `project-brain` skill. It accepts `initial`, `inbox`, `changes`, `lint`, and `full`, defaulting to `inbox`. OpenCode v2 defaults a command that targets a `mode: subagent` agent to a child session when the command does not set `subagent`. The v2.5.1 check verified isolated discovery only, not a `/curate` invocation, child-session execution, runtime model, or inherited permissions. The command does not pin a model. `.projectbrain.toml` model settings apply only when the Python CLI launches `opencode run`.
+
+Native `/curate` runs inside OpenCode with inherited host permissions. It does not run the CLI guard or lock, classify the inbox, or check for private storage. Native curation is operator-managed and unsupported for private workflows. Prompts, inherited permissions, and the operator's policy are not a guard or sandbox; a session with repository-root access can still reach raw or private material. Review the model and permissions before invoking it.
+
+An isolated discovery check used OpenCode v2.5.1. It verified discovery only, not invocation of either installed role, model selection or identity, inherited permissions, or migration against a real profile.
+
+### OpenCode asset migration
+
+Ordinary installation refuses to overwrite differing files. To preview an explicit backup-and-replace migration, use:
+
+```sh
+pb install --harness opencode --migrate --dry-run
+```
+
+Review the listed managed paths and counts. The preview writes nothing. To apply the migration, run the migration command separately and confirm its prompt. For non-interactive use, `--yes` is explicit approval for that invocation:
+
+```sh
+pb install --harness opencode --migrate
+pb install --harness opencode --migrate --yes
+```
+
+Migration backs up differing managed files before replacing them and creates missing managed files. Identical files remain unchanged; files outside the current install plan are left alone. Backups are stored under `.projectbrain-migration-backup-<random>/` in the selected profile, with a manifest recording each replaced path, original mode, size, and SHA-256 digest.
+
+Migration is not transactional and does not roll back automatically if it fails partway through. To recover, inspect the backup and manifest, compare each current destination with the installed version, and restore only the original files that are safe to restore. Use the manifest's `mode_octal` value for original permissions. Do not copy the whole backup tree over the profile. This is the same manual recovery mechanism documented for Claude Code migration; there is no automatic recovery command.
+
+These commands operate on the selected OpenCode profile. A preview or migration is not implied by installation or by this documentation. For isolated checks, use `--home` with a disposable home; do not point it at a real profile without explicit operator approval.
 
 See the [OpenCode skills](https://opencode.ai/docs/skills/), [commands](https://opencode.ai/docs/commands/), [agents](https://opencode.ai/docs/agents/), [CLI](https://opencode.ai/docs/cli/), and [configuration](https://opencode.ai/docs/config/) docs. Confirm current profile and configuration behavior against your installed OpenCode version.
 
@@ -54,7 +81,7 @@ pb install --harness claude --migrate --dry-run
 pb install --harness claude --migrate
 ```
 
-Review the preview before proceeding. Without `--yes`, migration asks for confirmation in an interactive terminal. In non-interactive use, pass `--yes` explicitly to give consent. `--migrate` requires `--harness claude`. Migration backs up differing managed files, replaces them with the bundled versions, and creates missing managed files. Identical files remain unchanged.
+Review the preview before proceeding. Without `--yes`, migration asks for confirmation in an interactive terminal. In non-interactive use, pass `--yes` explicitly to give consent. `--migrate` requires an explicit supported harness, `--harness claude` or `--harness opencode`. Migration backs up differing managed files, replaces them with the bundled versions, and creates missing managed files. Identical files remain unchanged.
 
 The backup directory is created under the resolved Claude profile as `.projectbrain-migration-backup-<random>/`. Its `files/` tree preserves each replaced file's profile-relative path. `manifest.json` records the harness, relative original path, backup path, original permission mode (decimal and octal), byte size, and SHA-256 digest. The backup directory and its files are private (mode `0700` for directories and `0600` for backup files and manifest). The original permission mode is recorded in the manifest; backup-file mode is `0600`.
 
@@ -80,7 +107,7 @@ The [headless verification record](claude-headless-verification.md) summarizes t
 
 Project Brain does not call an LLM API itself. CLI-launched curation shells out to `opencode run` or finite `hermes chat --oneshot -q ...`; it does not launch Claude Code. The explicit Hermes `--oneshot` flag avoids relying on `-q` behavior that differs between TTY and non-TTY contexts. Check the [Hermes CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands) for the installed version. Configure provider credentials, custom endpoints, local inference, or a LlamaSwap route in the corresponding harness. Keep keys in the harness's secret store or environment, never in the project configuration or tracked knowledge.
 
-For supported CLI curation, `.projectbrain.toml` and command flags can select the model. OpenCode IDs use `provider/model`; Hermes supports its own provider and model arguments. If not set, the CLI uses the harness default and warns that it cannot identify the inherited provider, endpoint, or cost. Claude selection accepts a bare model name for configuration only; `pb curate` refuses to launch it. Native `/curate` and `/project-brain` use the active native model.
+For supported CLI curation, `.projectbrain.toml` and command flags can select the model. OpenCode IDs use `provider/model`; Hermes supports its own provider and model arguments. If not set, the CLI uses the harness default and warns that it cannot identify the inherited provider, endpoint, or cost. Claude selection accepts a bare model name for configuration only; `pb curate` refuses to launch it. Native `/curate` and `/project-brain` do not use CLI model/provider settings. The v2.5.1 OpenCode check did not verify the runtime model.
 
 The shared workflow asks the harness to run `pb lint` after curation. Ensure `pb` is on the harness process's `PATH`; running from a source checkout does not install the CLI command in the harness environment. Install the package into the environment available to the harness or provide a deliberate wrapper.
 

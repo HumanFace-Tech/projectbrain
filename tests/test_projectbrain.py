@@ -80,6 +80,7 @@ class ProjectCase(unittest.TestCase):
         self.write_asset("skills/project-brain/templates/page.md", "# Page\n")
         self.write_asset("opencode/commands/curate.md", "Curate\n")
         self.write_asset("opencode/agents/project-brain-curator.md", "Curator\n")
+        self.write_asset("opencode/agents/project-brain.md", "Project brain.\n")
         self.asset_patch = patch("projectbrain.installer.ASSETS", self.assets)
         self.asset_patch.start()
         self.addCleanup(self.asset_patch.stop)
@@ -467,9 +468,9 @@ class InstallerTests(ProjectCase):
     def test_summary_states_counts_and_groups_do_not_reject_differences(self) -> None:
         plan = install_plan("opencode", self.home)
         initial = summarize_install(plan)
-        self.assertEqual(initial.counts, {"identical": 0, "missing": 5, "differing": 0})
+        self.assertEqual(initial.counts, {"identical": 0, "missing": 6, "differing": 0})
         self.assertEqual([(g.label, g.count) for g in initial.groups],
-                         [("skills/project-brain/", 3), ("commands/", 1), ("agents/", 1)])
+                         [("skills/project-brain/", 3), ("commands/", 1), ("agents/", 2)])
         for group in initial.groups:
             self.assertTrue(group.destination.is_absolute())
             self.assertEqual(group.missing, group.count)
@@ -481,7 +482,7 @@ class InstallerTests(ProjectCase):
         conflict.write_text("custom")
         refreshed = install_plan("opencode", self.home)
         state = summarize_install(refreshed)
-        self.assertEqual(state.counts, {"identical": 1, "missing": 3, "differing": 1})
+        self.assertEqual(state.counts, {"identical": 1, "missing": 4, "differing": 1})
         self.assertEqual(state.files[0].state, "identical")
         self.assertEqual(state.files[-1].state, "differing")
         with self.assertRaisesRegex(ProjectBrainError, "refusing to overwrite differing file"):
@@ -517,7 +518,7 @@ class InstallerTests(ProjectCase):
         conflict.write_bytes(plan.files[-1][0].read_bytes())
         code, output = self.cli(*args, "--yes")
         self.assertEqual(code, 0)
-        self.assertIn("Installed 4 files.", output)
+        self.assertIn("Installed 5 files.", output)
         self.assertTrue(summarize_install(plan).up_to_date)
 
     def test_cli_confirmation_rechecks_conflicts_before_any_write(self) -> None:

@@ -201,7 +201,11 @@ def install_plan(harness: str, home: Path | None = None) -> InstallPlan:
         if source.is_file():
             files.append((source, profile / "skills" / "project-brain" / source.relative_to(skill)))
     adapters = {
-        "opencode": ("commands/curate.md", "agents/project-brain-curator.md"),
+        "opencode": (
+            "commands/curate.md",
+            "agents/project-brain-curator.md",
+            "agents/project-brain.md",
+        ),
         "claude": ("skills/curate/SKILL.md", "agents/project-brain-curator.md"),
     }.get(harness, ())
     for relative in adapters:

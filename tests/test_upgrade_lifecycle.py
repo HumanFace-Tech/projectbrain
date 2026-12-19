@@ -51,6 +51,7 @@ MANAGED_PROFILE_PATHS = (
     "skills/project-brain",
     "commands/curate.md",
     "agents/project-brain-curator.md",
+    "agents/project-brain.md",
 )
 LEGACY_PENDING_ID = "capture-11111111-1111-4111-8111-111111111111"
 LEGACY_PROCESSED_ID = "capture-22222222-2222-4222-8222-222222222222"
@@ -87,7 +88,11 @@ def current_bundle() -> dict[str, bytes]:
     for path in sorted((assets / "skills" / "project-brain").rglob("*")):
         if path.is_file():
             bundle[path.relative_to(assets).as_posix()] = path.read_bytes()
-    for relative in ("opencode/commands/curate.md", "opencode/agents/project-brain-curator.md"):
+    for relative in (
+        "opencode/commands/curate.md",
+        "opencode/agents/project-brain-curator.md",
+        "opencode/agents/project-brain.md",
+    ):
         path = assets / relative
         bundle[relative.removeprefix("opencode/")] = path.read_bytes()
     return bundle
@@ -567,7 +572,10 @@ class UpgradeLifecycleTests(unittest.TestCase):
         self.assertGreater(len(expected_differing), 0)
         self.assertEqual(
             expected_missing,
-            ["skills/project-brain/templates/source-catalog.md"],
+            [
+                "agents/project-brain.md",
+                "skills/project-brain/templates/source-catalog.md",
+            ],
         )
 
         home = self.home

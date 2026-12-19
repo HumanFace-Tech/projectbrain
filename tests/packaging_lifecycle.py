@@ -211,17 +211,17 @@ def verify(artifact_option: str | None, wheelhouse_option: str | None,
 
         installed = run_artifact(artifact, ["install", "--harness", "opencode", "--home",
                                             str(profile_home), "--yes"], base, env, isolation)
-        if "Installed 19 files." not in installed.stdout:
+        if "Installed 20 files." not in installed.stdout:
             raise VerificationError(f"unexpected install output: {installed.stdout!r}")
         profile = profile_home / ".config" / "opencode"
         files = [path for path in profile.rglob("*") if path.is_file()]
-        if len(files) != 19:
-            raise VerificationError(f"expected 19 installed files, found {len(files)}")
+        if len(files) != 20:
+            raise VerificationError(f"expected 20 installed files, found {len(files)}")
         repeat = run_artifact(artifact, ["install", "--harness", "opencode", "--home",
                                          str(profile_home), "--yes"], base, env, isolation)
         if "already installed and up to date" not in repeat.stdout:
             raise VerificationError("a repeated install was not reported as up to date")
-        print("fake-profile install wrote 19 files and is idempotent")
+        print("fake-profile install wrote 20 files and is idempotent")
 
         customized = profile / "skills" / "project-brain" / "SKILL.md"
         original = customized.read_bytes()
@@ -245,7 +245,7 @@ def verify(artifact_option: str | None, wheelhouse_option: str | None,
         shutil.rmtree(profile)
         rollback = run_artifact(artifact, ["install", "--harness", "opencode", "--home",
                                            str(profile_home), "--yes"], base, env, isolation)
-        if "Installed 19 files." not in rollback.stdout:
+        if "Installed 20 files." not in rollback.stdout:
             raise VerificationError("the rolled back install did not reinstall the assets")
         print("conflicting install refused without partial writes; rollback and repeat verified")
 

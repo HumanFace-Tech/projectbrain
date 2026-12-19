@@ -27,6 +27,7 @@ def fixture_assets(source: Path) -> None:
         "skills/project-brain/templates/page.md": "# Template\n",
         "opencode/commands/curate.md": "# Curate\n",
         "opencode/agents/project-brain-curator.md": "# Curator\n",
+        "opencode/agents/project-brain.md": "# Project Brain\n",
     }
     for name, text in files.items():
         path = assets / name

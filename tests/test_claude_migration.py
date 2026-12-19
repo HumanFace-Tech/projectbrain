@@ -154,20 +154,20 @@ class ClaudeMigrationCase(unittest.TestCase):
         self.assertFalse((self.profile / LOCK_NAME).exists())
         self.assertFalse((self.profile / "agents/project-brain-curator.md").exists())
 
-    def test_migrate_requires_explicit_claude_harness(self) -> None:
+    def test_migrate_requires_explicit_supported_harness(self) -> None:
         code, output = self.cli(
             "install", "--migrate", "--home", str(self.home), "--yes"
         )
         self.assertEqual(code, 1)
-        self.assertIn("--migrate requires an explicit --harness claude", output)
+        self.assertIn("--migrate requires an explicit --harness", output)
         self.assertEqual(list(self.home.iterdir()), [])
 
         code, output = self.cli(
-            "install", "--harness", "opencode", "--migrate",
+            "install", "--harness", "hermes", "--migrate",
             "--home", str(self.home), "--yes",
         )
         self.assertEqual(code, 1)
-        self.assertIn("only supported for --harness claude", output)
+        self.assertIn("only supported for --harness", output)
         self.assertEqual(list(self.home.iterdir()), [])
 
     def test_normal_yes_still_refuses_conflicts(self) -> None:

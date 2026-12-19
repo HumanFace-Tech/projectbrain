@@ -213,7 +213,7 @@ The remedy is manual and outside the tool: move raw material out of the reposito
 
 ## Native curation
 
-OpenCode installation includes `/curate` and the `project-brain-curator` agent. Use `/curate initial`, `/curate inbox`, `/curate changes`, `/curate lint`, or `/curate full`. OpenCode runs with the active native model and runtime permissions.
+OpenCode installs `/curate`, the `project-brain` primary agent, and the `project-brain-curator` subagent. The primary agent routes curation requests to `/curate`; capture does not dispatch the curator. The command names the curator subagent, whose mode is `subagent`. OpenCode v2 defaults a command that targets a `mode: subagent` agent to a child session when the command does not set `subagent`. The v2.5.1 check verified isolated discovery only, not command invocation, child-session execution, runtime model, or inherited permissions. The command does not pin a model.
 
 Native OpenCode and Hermes curation remain operator-managed pending Nikro's
 policy decision. Native curation bypasses the CLI guard: `/curate` and

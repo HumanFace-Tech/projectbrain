@@ -60,33 +60,58 @@ def frontmatter(text: str) -> dict[str, object]:
     assert lines and lines[0] == "---", "missing frontmatter block"
     values: dict[str, object] = {}
     parent: str | None = None
+    item: dict[str, object] | None = None
     for line in lines[1:]:
         if line == "---":
             return values
         if not line.strip():
             continue
         indented = line[:1].isspace()
-        match = FRONTMATTER_LINE.fullmatch(line.strip() if indented else line)
-        assert match, f"unsupported frontmatter line: {line!r}"
-        key, value = match.groups()
         if indented:
             assert parent is not None, f"nested frontmatter without a parent key: {line!r}"
+            stripped = line.strip()
+            if stripped.startswith("- "):
+                block = values[parent]
+                if block == {}:
+                    block = []
+                    values[parent] = block
+                assert isinstance(block, list), f"frontmatter key {parent!r} is not a list"
+                item = {}
+                block.append(item)
+                match = FRONTMATTER_LINE.fullmatch(stripped[2:])
+                assert match, f"unsupported frontmatter list item: {line!r}"
+                key, value = match.groups()
+                item[key] = scalar(value)
+                continue
+            match = FRONTMATTER_LINE.fullmatch(stripped)
+            assert match, f"unsupported frontmatter line: {line!r}"
+            key, value = match.groups()
             block = values[parent]
+            if isinstance(block, list):
+                assert item is not None, f"frontmatter list item without a start: {line!r}"
+                item[key] = scalar(value)
+                continue
             assert isinstance(block, dict), f"frontmatter key {parent!r} is not a mapping"
             block[key] = scalar(value)
             continue
+        match = FRONTMATTER_LINE.fullmatch(line)
+        assert match, f"unsupported frontmatter line: {line!r}"
+        key, value = match.groups()
         if value == "":
             values[key] = {}
             parent = key
+            item = None
         else:
             values[key] = scalar(value)
             parent = None
+            item = None
     raise AssertionError("unclosed frontmatter block")
 
 
-def curator_permission() -> dict[str, object]:
-    block = frontmatter(read(CURATOR)).get("permission")
-    assert isinstance(block, dict), "curator frontmatter has no permission mapping"
+def curator_permissions() -> list[dict[str, object]]:
+    block = frontmatter(read(CURATOR)).get("permissions")
+    assert isinstance(block, list), "curator frontmatter has no permissions list"
+    assert all(isinstance(rule, dict) for rule in block)
     return block
 
 
@@ -102,6 +127,7 @@ class BundledAssetTests(unittest.TestCase):
             "skills/project-brain/templates/concept.md",
             "skills/project-brain/templates/source-catalog.md",
             "opencode/commands/curate.md",
+            "opencode/agents/project-brain.md",
             "opencode/agents/project-brain-curator.md",
             "claude/skills/curate/SKILL.md",
             "claude/agents/project-brain-curator.md",
@@ -114,26 +140,33 @@ class BundledAssetTests(unittest.TestCase):
 
 class CuratorPermissionTests(unittest.TestCase):
     def test_structural_and_web_denies_are_retained(self) -> None:
-        permission = curator_permission()
-        self.assertIsInstance(permission, dict)
-        for key in ("task", "question", "webfetch", "websearch"):
-            self.assertEqual(permission.get(key), "deny", f"{key} must stay denied")
+        permission = curator_permissions()
+        rules = {
+            (rule.get("action"), rule.get("resource")): rule.get("effect")
+            for rule in permission
+        }
+        for action in ("subagent", "question", "webfetch", "websearch"):
+            self.assertEqual(
+                rules.get((action, "*")), "deny", f"{action} must stay denied"
+            )
+        self.assertNotIn("permission", frontmatter(read(CURATOR)))
 
     def test_no_shell_or_external_directory_override(self) -> None:
         text = read(CURATOR)
         front = frontmatter(text)
-        permission = curator_permission()
-        for key in ("bash", "external_directory"):
-            self.assertNotIn(key, permission, f"{key} must not be overridden")
+        actions = {rule.get("action") for rule in curator_permissions()}
+        for key in ("bash", "shell", "external_directory"):
+            self.assertNotIn(key, actions, f"{key} must not be overridden")
             self.assertNotIn(key, front, f"{key} must not appear in frontmatter")
-        self.assertNotRegex(text, r"(?im)^[ \t]*(bash|external_directory)[ \t]*:")
+        self.assertNotRegex(text, r"(?im)^[ \t]*(bash|shell|external_directory)[ \t]*:")
 
     def test_no_blanket_allow(self) -> None:
         text = read(CURATOR)
-        permission = curator_permission()
-        for key, value in permission.items():
-            self.assertNotEqual(value, "allow", f"{key} must not be blanket-allowed")
-        self.assertNotRegex(text, r"(?im)^[ \t]*permission[ \t]*:[ \t]*allow\b")
+        for rule in curator_permissions():
+            self.assertNotEqual(
+                rule.get("effect"), "allow", "rules must not be blanket-allowed"
+            )
+        self.assertNotRegex(text, r"(?im)^[ \t]*permissions?[ \t]*:[ \t]*allow\b")
 
     def test_denied_tools_are_not_worked_around(self) -> None:
         body = normalized(read(CURATOR).split("---", 2)[-1])
