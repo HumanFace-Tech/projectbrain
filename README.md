@@ -141,8 +141,8 @@ candidates for manual review. The Linux no-`pip` PEX build workflow is
 implemented. Its target and limits, including unverified release-artifact
 checks, are documented in [packaging](docs/packaging.md).
 
-Open: model-assisted discovery, knowledge status, raw inbox ingestion, and
-background curation. Cron remains deferred. Model-assisted discovery first needs
+Open: model-assisted discovery, raw inbox ingestion, and background curation.
+Cron remains deferred. Model-assisted discovery first needs
 an enforced read boundary; Nikro's approval is needed before any live acceptance
 test. No real profile or project is needed to try the deterministic workflow.
 

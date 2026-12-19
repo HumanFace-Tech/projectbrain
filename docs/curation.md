@@ -328,6 +328,7 @@ Blocked inputs can be recorded without a digest. The journal derives a stable ID
 `pb lint` checks a limited Markdown subset in the configured knowledge directory:
 
 - Flat scalar frontmatter and required metadata (`id`, `title`, `type`, `status`) for canonical pages.
+- Source catalog records built from the bundled template: replace its placeholders with valid values before checking the required metadata.
 - Unique lowercase slug IDs, supported page types/statuses, and capture IDs/statuses in the inbox.
 - Inline Markdown local file links, repository containment, and heading anchors using recognized ATX/setext headings.
 - Exclusion of fenced code from link and heading checks.
