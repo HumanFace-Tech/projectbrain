@@ -540,14 +540,17 @@ def _git_environment() -> dict[str, str]:
 
 
 def _terminate_git(process: subprocess.Popen[bytes]) -> None:
-    try:
-        if process.poll() is None:
-            os.killpg(process.pid, signal.SIGKILL)
-    except OSError:
+    # Check returncode instead of poll() so an exited leader stays unreaped
+    # until the whole process group is signalled. Reaping first would skip
+    # descendants that still hold the pipe and risk signalling a reused PID.
+    if process.returncode is None:
         try:
-            process.kill()
+            os.killpg(process.pid, signal.SIGKILL)
         except OSError:
-            pass
+            try:
+                process.kill()
+            except OSError:
+                pass
     try:
         process.wait(timeout=2)
     except (subprocess.TimeoutExpired, OSError):
@@ -620,7 +623,7 @@ def _git_read(
                 process.stdout.close()
         except OSError:
             pass
-        if process.poll() is None:
+        if process.returncode is None:
             _terminate_git(process)
     text = b"".join(chunks).decode("utf-8", "replace").rstrip("\n")
     return returncode, text

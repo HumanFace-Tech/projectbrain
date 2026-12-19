@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import tempfile
 import time
@@ -988,6 +989,96 @@ class GitSafetyTests(KnowledgeStatusCase):
         self.assertFalse(timed["available"])
         self.assertEqual(timed["reason"], "git diagnostics unavailable")
         self.assertLess(elapsed, 2.0)
+
+    def test_git_timeout_tears_down_the_child_process_group(self) -> None:
+        binary = self.base / "bin"
+        binary.mkdir()
+        fake = binary / "git"
+        fake.write_text("#!/bin/sh\nexec sleep 5\n", encoding="utf-8")
+        fake.chmod(0o755)
+        environment = patch.dict(
+            os.environ,
+            {"PATH": str(binary) + os.pathsep + os.environ.get("PATH", "")},
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
+        real_popen = subprocess.Popen
+        real_killpg = os.killpg
+        spawned: list[subprocess.Popen[bytes]] = []
+        signalled: list[tuple[int, int]] = []
+
+        def spy_popen(command, *args, **kwargs):
+            process = real_popen(command, *args, **kwargs)
+            spawned.append(process)
+            self.assertIs(kwargs.get("start_new_session"), True)
+            return process
+
+        def spy_killpg(pid: int, sig: int) -> None:
+            signalled.append((pid, sig))
+            real_killpg(pid, sig)
+
+        with patch.object(
+            knowledge_status_module.subprocess, "Popen", side_effect=spy_popen
+        ), patch.object(
+            knowledge_status_module.os, "killpg", side_effect=spy_killpg
+        ), patch(
+            "projectbrain.knowledge_status._GIT_TIMEOUT_SECONDS", 0.15
+        ):
+            report = _git_report(self.root)
+        self.assertFalse(report["available"])
+        self.assertEqual(len(spawned), 1)
+        self.assertIsNotNone(spawned[0].poll())
+        self.assertEqual(signalled, [(spawned[0].pid, signal.SIGKILL)])
+
+    def test_git_timeout_kills_descendants_that_outlive_the_leader(self) -> None:
+        binary = self.base / "bin"
+        binary.mkdir()
+        pidfile = self.base / "descendant.pid"
+        fake = binary / "git"
+        fake.write_text(
+            "#!/bin/sh\n"
+            "sleep 30 &\n"
+            f"printf '%s' \"$!\" > '{pidfile}'\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        environment = patch.dict(
+            os.environ,
+            {"PATH": str(binary) + os.pathsep + os.environ.get("PATH", "")},
+        )
+        environment.start()
+        descendant: int | None = None
+        try:
+            with patch(
+                "projectbrain.knowledge_status._GIT_TIMEOUT_SECONDS", 0.15
+            ):
+                report = _git_report(self.root)
+            self.assertFalse(report["available"])
+            self.assertEqual(report["reason"], "git diagnostics unavailable")
+            self.assertTrue(pidfile.exists())
+            descendant = int(pidfile.read_text(encoding="utf-8"))
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(descendant, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("background descendant survived git timeout")
+        finally:
+            environment.stop()
+            if descendant is None and pidfile.exists():
+                try:
+                    descendant = int(pidfile.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    descendant = None
+            if descendant is not None:
+                try:
+                    os.kill(descendant, signal.SIGKILL)
+                except OSError:
+                    pass
 
     def test_invalid_utf8_status_and_private_paths_do_not_crash_or_leak(self) -> None:
         knowledge = self.root / "knowledge"
