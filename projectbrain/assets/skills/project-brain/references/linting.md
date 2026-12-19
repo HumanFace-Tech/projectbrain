@@ -21,10 +21,22 @@ files are not exempt. Inbox pages use `type: capture`, `status: pending` or
 `processed`, and `id: capture-UUID` (lowercase hexadecimal UUID).
 
 The validator checks inline Markdown links, local paths, and ATX/setext heading
-anchors. Fenced code is ignored. Reference-style links, HTML, and wikilinks are
-not checked; this is not a full YAML or CommonMark parser. Enumeration is bounded
-to 5000 files, depth 12, 1 MB/text. External URLs are not fetched. Incomplete
-coverage and unavailable commands must be reported.
+anchors. Fenced code is excluded only from link and heading checks; sensitivity
+and private-archive scans inspect the full file text, including fenced code.
+Reference-style links, HTML, and wikilinks are not checked; this is not a full
+YAML or CommonMark parser. Enumeration is bounded to 5000 files, depth 12,
+1 MB/text. External URLs are not fetched. Incomplete coverage and unavailable
+commands must be reported.
+
+Shelf lint also flags bounded name-plus-evaluation patterns and shared text of
+at least 64 normalized characters from `.projectbrain-private/inbox/archive`
+when that archive exists. The archive check uses the safe Git privacy preflight
+requiring ignored, untracked storage, bounds entries, depth, bytes,
+fingerprints, and fingerprint occurrence comparisons, verifies directory
+snapshots and opened files, and fails closed with fixed content-free reasons
+when traversal is unsafe or incomplete. Diagnostics never echo matched text.
+These pattern and overlap heuristics cannot establish anonymity or semantic
+safety; passing lint is not approval to share content.
 
 ## Semantic checks
 

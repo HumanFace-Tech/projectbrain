@@ -14,8 +14,12 @@ TYPES = {"overview", "component", "concept", "workflow", "constraint", "pattern"
 STATUSES = {"current", "draft", "deprecated", "superseded"}
 LIMITS = (
     "Subset: flat scalar frontmatter; inline Markdown links; ATX/setext headings; "
-    "fenced code ignored. Reference links, HTML and wikilinks are not checked. "
-    "At most 5000 files, depth 12, 1 MB/text. No network checks."
+    "name-plus-evaluation and private-archive overlap heuristics (not proof of "
+    "semantic safety). Fenced code is excluded from link and heading checks "
+    "only; sensitivity scans inspect full file text. Reference links, HTML and "
+    "wikilinks are not checked. At most 5000 files, depth 12, 1 MB/text. "
+    "Private archive scans are bounded and fail closed when unsafe or "
+    "incomplete. No network checks."
 )
 
 
@@ -108,11 +112,15 @@ def validate(root: Path) -> list[Issue]:
     issues: list[Issue] = []
     if truncated:
         issues.append(Issue(config.knowledge_path, "validation limit reached; coverage incomplete"))
+    from . import sensitivity_lint
     from .ingestion import classify_inbox
 
     scan = classify_inbox(root, config)
     if not scan.complete:
         issues.append(Issue(config.knowledge_path, "inbox validation coverage incomplete"))
+    archive = sensitivity_lint.scan_private_archive(root)
+    if archive.issue:
+        issues.append(Issue(sensitivity_lint.ARCHIVE_PATH, archive.issue))
     receipts = {item.path for item in scan.inputs if item.kind == "receipt"}
     identities: dict[str, str] = {}
     controls = {"index.md", "SCHEMA.md", "curation-log.md", "inbox/SCHEMA.md"}
@@ -129,6 +137,13 @@ def validate(root: Path) -> list[Issue]:
         except ProjectBrainError as exc:
             issues.append(Issue(name, str(exc)))
             continue
+        name_issue = sensitivity_lint.name_evaluation_issue(text)
+        if name_issue:
+            issues.append(Issue(name, name_issue))
+        if not archive.issue:
+            overlap_issue = archive.overlap_issue(text)
+            if overlap_issue:
+                issues.append(Issue(name, overlap_issue))
         if path.relative_to(knowledge).as_posix() not in controls:
             try:
                 meta = metadata(text)
