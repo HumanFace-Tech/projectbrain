@@ -52,6 +52,11 @@
 
 ## Execution and handoff
 
+- 2026-12-19: The committed snapshot at `02ccdc3` passed 1,715 offline tests
+  with 18 skips, Ruff, both strict change validations, and wheel lifecycle
+  using an offline wheelhouse in a disposable checkout with an identical tree
+  and synthetic Git baseline. This does not verify the exact locked-wheel
+  release artifact, third-party notices, or the unavailable worker route.
 - 2026-12-19: Cross-harness asset tests check the current non-recursion and
   manual-fallback guidance as text only. They do not enforce prompts or verify
   a post-capture admission workflow; task 6.4 remains open.
