@@ -13,7 +13,7 @@
 ## 3. Shelf safeguards and review
 
 - [x] 3.1 Add bounded name-plus-evaluation and private-archive overlap lint, fail closed for incomplete comparison, and test synthetic disclosures without echoing content. Evidence: synthetic lint and privacy tests, Ruff, targeted review and ignore-invariant regression; checks are heuristic and point-in-time.
-- [ ] 3.2 Document human review, native harness and isolation limits; verify examples and affected asset contracts.
+- [x] 3.2 Document human review, native harness and isolation limits; verify examples and affected asset contracts. Evidence: asset contracts, relative links and offline wheel lifecycle pass; the end-to-end gate remains unimplemented.
 - [ ] 3.3 Review the whole feature for privacy, consent, race and recovery failures, then rerun synthetic tests.
 - [ ] 3.4 Run applicable offline integration tests, lint and strict OpenSpec validation against the release snapshot; record limitations.
 

@@ -44,11 +44,23 @@ The local OpenCode demo record documents an earlier limitation: at that revision
 
 Curation should make a small useful change, cite relevant source evidence, preserve human edits, and report contradictions. Inspect the actual Git diff after every model run. The process may leave partial edits on failure, and the CLI intentionally retains them. Do not reset or discard those edits automatically.
 
+### Sensitive meeting material
+
+Treat meeting recordings, transcripts, raw notes, and private staged or archived copies as material that must never be committed. Keep them outside the repository. If an operator uses local private staging, the private directory must be ignored and untracked by Git, with directories restricted to mode `0700` and files to `0600`. These Git and mode checks reduce accidental exposure; they do not isolate data from processes running as the same OS user, backups, or privileged tools.
+
+The proposed sensitivity gate is not implemented. The current CLI has no meeting-material approval or publication path. The `sensitivity` module provides isolated classification primitives, while `pb lint` only runs bounded name-plus-evaluation pattern checks and private-archive overlap checks on knowledge text. A clean lint result does not establish that content is anonymous, safe, or approved.
+
+For any operator-managed manual review, hold the material by default, including when a scan finds no category or cannot determine sensitivity. Review source material locally, then obtain explicit human approval of the exact proposed wording before writing a summary. The approved wording must be generic, name-free, and quote-free. Approval of a topic or of a draft is not approval of changed wording. Do not put meeting text, names, or excerpts in knowledge, citations, or logs. CLI manifests contain selected input paths, not file bodies, so keep participant names and meeting details out of repository paths too.
+
+The sensitivity primitives use these category names: `personnel_performance`, `compensation`, `legal`, `health`, `credentials_secrets`, `customer_personal_data`, `confidentiality`, and `name_evaluation`. They are heuristic indicators, not a complete taxonomy or a decision about whether disclosure is permitted. A person named near evaluative language is a hold even if the material otherwise appears routine. The primitives return fixed reasons and category names rather than matched text, but they are not wired into an end-to-end approval flow.
+
+Current CLI protections do not apply to native `/curate` or `/project-brain` execution. Native invocation bypasses the CLI guard and does not check the sensitivity primitives or private storage. Do not use native curation to process raw meeting material. Operators must keep raw material out of reach of the native harness and apply any manual review outside Project Brain; prompts, ignore rules, and file modes are not access-control boundaries.
+
 ## Limitations
 
 - Prompt instructions are not a sandbox or access-control policy.
 - A model can produce false claims or citations; human review remains necessary.
-- `pb lint` is a structural subset plus bounded name-plus-evaluation and private-archive overlap heuristics. It does not establish semantic truth, complete Markdown validity, or that content is anonymous or safe to share. Diagnostics are fixed and content-free; unsafe or incomplete private archive scans fail closed.
+- `pb lint` is a structural subset plus bounded name-plus-evaluation and private-archive overlap heuristics. It does not establish semantic truth, complete Markdown validity, or that content is anonymous or safe to share. Diagnostics are fixed and content-free; unsafe or incomplete private archive scans fail closed. The separate sensitivity primitives are not an implemented gate or approval path.
 - The CLI does not check remote freshness or publish changes.
 - A future shared vault would not itself provide per-project authorization. Use separate collections or infrastructure-enforced access controls if projects have different readers.
 - Git protects committed history but is not a backup for uncommitted edits. Keep a separate backup strategy for work that must survive device loss.

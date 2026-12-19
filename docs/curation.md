@@ -260,6 +260,18 @@ A raw drop is unvetted private material. The CLI sends raw bytes nowhere, but it
 
 The remedy is manual and outside the tool: move the raw file out of the repository, or delete it yourself. Project Brain never moves, copies, or deletes raw input. The bundled skill and prompt forbid reading raw drops, private staged copies, and archived copies, and they say plainly that this rule is not enforced by an operating-system boundary. Use an isolated worktree or container when the boundary has to be real.
 
+## Sensitive meeting material
+
+Raw meeting recordings, transcripts, notes, and private staged or archived copies must never be committed. Keep them outside the repository. If an operator chooses local private staging, Git must ignore the storage and must not track it; directories must be mode `0700` and files mode `0600`. These checks prevent common mistakes but are not OS isolation. Same-user processes and privileged tools may still read the files.
+
+The proposed sensitivity gate is not implemented. The current CLI does not offer a meeting-material review or approval flow. `projectbrain.sensitivity` contains bounded classification primitives, but its `assess_text` and `assess_fields` entry points are not wired into capture, curation, or publication. `pb lint` currently checks its structural subset, name-plus-evaluation patterns, and private-archive text overlap. Those checks can flag examples but cannot certify that an item is safe to share.
+
+Use a human hold as the default in any manual handling: hold content when a category is detected, when classification is uncertain, and when no category is detected. A person must review the source locally and explicitly approve the exact final wording before it is written. The approved wording must be generic, name-free, and quote-free. Any wording change requires approval again. Do not copy raw details or source text into a prompt, manifest, log, citation, or knowledge page.
+
+Classification category names are `personnel_performance`, `compensation`, `legal`, `health`, `credentials_secrets`, `customer_personal_data`, `confidentiality`, and `name_evaluation`. The scanner uses heuristics, including a name near evaluative language; this list is not exhaustive. A no-match result remains held as unreviewed. A scan failure or uncertain result remains held as uncertain. See the [sensitivity guidance](security.md#sensitive-meeting-material) for the operator boundary and limits.
+
+CLI model-backed runs do not implement this sensitivity approval process. Native `/curate` and `/project-brain` also bypass the CLI raw/private guard, so they cannot be used as an alternate route. Keep raw material inaccessible to native curation and apply any manual review outside Project Brain. A prompt rule, ignored path, or restrictive file mode does not enforce that boundary.
+
 ## Inbox journal transitions
 
 The CLI records durable inbox transitions in a private journal at `.projectbrain-private/inbox/journal.json`. The journal stores metadata only: input IDs, content digests, repository-relative paths, state names and fixed reasons. It never stores raw input bytes or message content.

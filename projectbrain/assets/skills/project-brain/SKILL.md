@@ -31,7 +31,8 @@ first; load only the references needed for the requested operation.
 
 For every reconciliation, load [provenance](references/provenance.md) and
 [linking](references/linking.md). Load [ADR integration](references/adr-integration.md)
-when decisions or specifications matter. Templates are optional starting points:
+when decisions or specifications matter. For sensitive meeting material, load
+[sensitivity guidance](references/sensitivity.md) before handling it. Templates are optional starting points:
 [index](templates/project-index.md), [schema](templates/project-schema.md),
 [concept](templates/concept.md), [component](templates/component.md),
 [workflow](templates/workflow.md), [risk](templates/risk.md),
@@ -60,6 +61,12 @@ when decisions or specifications matter. Templates are optional starting points:
   present; native curation runs no such guard, so it is unsupported for private
   workflows. Material that appears after any check is still readable, so no
   check is a boundary.
+- Treat raw meeting recordings, transcripts, and notes as never-commit material.
+  The proposed sensitivity gate is not implemented. Keep raw material out of the
+  repository and do not use CLI or native curation as an approval route. Hold
+  uncertain and no-match content for human review; only write the exact final
+  wording after explicit approval, and keep it generic, name-free, and quote-free.
+  Lint patterns do not establish anonymity or safety.
 - Validate with `pb lint --root .` and review the actual diff before acknowledging
   reconciled inputs. Unresolved inputs stay pending. Retain and report partial
   changes on failure; never reset them. A no-change result is valid.
