@@ -1668,13 +1668,35 @@ class BoundaryTests(ReservationCase):
         self.assertNotIn("fcntl", source)
 
     def test_the_module_uses_the_shared_cli_lock_name(self) -> None:
+        from projectbrain import curation, repository
+
         self.assertEqual(LOCK_NAME, ".projectbrain.lock")
-        curation = Path(
-            os.path.dirname(os.path.dirname(worker_reservation.__file__))
-        ) / "projectbrain" / "curation.py"
-        source = curation.read_text(encoding="utf-8")
-        self.assertIn('".projectbrain.lock"', source)
-        self.assertIn("os.O_CREAT | os.O_EXCL | os.O_WRONLY", source)
+        self.assertEqual(LOCK_NAME, repository.CURATION_LOCK)
+        self.assertEqual(LOCK_NAME, curation.CURATION_LOCK)
+        self.assertIs(curation.curation_lock, repository.curation_lock)
+
+        with repository.curation_lock(self.root):
+            lock = self.lock_file()
+            self.assertTrue(lock.is_file())
+            blocked = self.reserve(now_seconds=NOW, cooldown_seconds=300)
+            self.assertTrue(blocked.blocked)
+            self.assertEqual(blocked.reason, REASON_LOCK_BUSY)
+            self.assertTrue(lock.is_file())
+        self.assertFalse(lock.exists())
+
+        repository.initialize(self.root, repository.Config())
+        calls: list[Path] = []
+        real_lock = repository.curation_lock
+
+        def spy(root: Path):
+            calls.append(root)
+            return real_lock(root)
+
+        with patch.object(repository, "curation_lock", side_effect=spy):
+            receipt = repository.capture(self.root, "Approved summary", [])
+        self.assertEqual(calls, [self.root])
+        self.assertTrue(receipt.is_file())
+        self.assertFalse((self.root / LOCK_NAME).exists())
 
     def test_a_reservation_is_never_execution_authorization(self) -> None:
         granted = self.reserve(now_seconds=NOW, cooldown_seconds=300)
