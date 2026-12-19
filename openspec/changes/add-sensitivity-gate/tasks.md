@@ -23,6 +23,10 @@
   have synthetic coverage and security review. They do not authorize any input
   or enforce a gate on existing capture, native invocation, or curation paths.
   No task is complete until its full behavior is implemented and verified.
+- An offline approval-binding primitive distinguishes absent and present
+  destination states and binds candidate bytes, source and destination. It
+  does not verify human review, persist approval, publish or archive content,
+  or complete task 2.1.
 - Unreviewed legacy receipt admission needs a decision: exact-version human
   approval protects default hold but changes legacy zero-step eligibility.
   Until resolved, do not claim universal enforcement or treat a pattern
