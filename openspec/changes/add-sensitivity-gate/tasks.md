@@ -3,7 +3,7 @@
 ## 1. Sensitivity and private intake
 
 - [x] 1.1 Implement fail-closed sensitivity handling for the specified categories, name-plus-evaluation and uncertainty; verify synthetic sensitive and uncertain cases remain held and never auto-file. Evidence: `projectbrain/sensitivity_gate.py` holds detected categories and uncertain scans on the capture route, `tests/test_sensitivity_gate.py` covers every category, name-plus-evaluation, uncertainty, content-free refusals and the unchanged legacy receipt route; the hold is a bounded heuristic, and legacy receipt admission, curation selection and native routes stay uncovered.
-- [ ] 1.2 Verify staging and retention require ignored, untracked private storage, preserve source data and fail closed on unsafe paths; document the private boundary and test synthetic failures.
+- [x] 1.2 Verify staging and retention require ignored, untracked private storage, preserve source data and fail closed on unsafe paths; document the private boundary and test synthetic failures. Evidence: `tests/test_private_boundary.py` verifies at the CLI surface that staging and archival refuse unignored, tracked and permissive private storage, that the raw source survives staging and archival, and that journal records stay content-free; `docs/security.md` documents the private storage boundary, the retention rule and the fail-closed behavior; the checks are point-in-time and not isolation.
 
 ## 2. Reviewed publication
 
@@ -37,6 +37,10 @@
 - A disposable snapshot of `a559bba` plus the destination-binding changes
   passed 1,848 offline tests with one skip, Ruff, strict OpenSpec validation
   and offline wheel lifecycle. The final handoff update was not in that snapshot.
+- The private storage boundary is documented in `docs/security.md`: ignored and
+  untracked private storage, private modes, fail-closed refusals, explicit
+  retention and the point-in-time limit of the checks. The raw source is
+  never deleted by staging, archival or publication.
 - Unreviewed legacy receipt admission needs a decision: exact-version human
   approval protects default hold but changes legacy zero-step eligibility.
   Until resolved, do not claim universal enforcement or treat a pattern

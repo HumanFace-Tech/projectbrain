@@ -38,6 +38,22 @@ For safe installer tests, use `--home` with a disposable directory and `--dry-ru
 
 The local OpenCode demo record documents an earlier limitation: at that revision the installer refused the usual `~/.config/opencode` symlink, so the demo supplied a physical profile path. The current installer resolves selected root and parent-directory links and prints a `🔗` notice; a physical-path override is no longer needed. The demo did not alter native configuration, providers, or global permissions. The refresh did change a Project Brain-owned agent asset to inherit host permissions. See the [local demo record](local-demo.md) for exact scope. A noninteractive CLI agent query completed, but native headless `/curate inbox` was blocked by a host approval prompt and end-to-end curation remains unverified. Harness approval prompts depend on the active host policy; installing Project Brain does not add an allowlist. Do not use `--auto` or blanket permission grants as a workaround for an approval prompt.
 
+## Private storage boundary
+
+Private storage lives in `.projectbrain-private/` inside the worktree. It holds the private staged copies of explicitly approved raw inbox inputs (`.projectbrain-private/inbox/staging`), the private archive copies kept before a shelf publication (`.projectbrain-private/inbox/archive`), the private rewrite candidates and the review and publication records (`.projectbrain-private/inbox/review`). The journal of input versions lives beside them (`.projectbrain-private/inbox/journal.json`).
+
+The boundary has three requirements, and the CLI checks all three before it writes anything there:
+
+- Git must ignore the private directory. The exact rule is the single line `.projectbrain-private/`, and the toolkit never edits an ignore file itself.
+- Git must not track anything under the private directory. A tracked private path is refused, not repaired.
+- Private directories must be mode `0700` and private files mode `0600`. An existing private directory that is readable by group or others is refused, and its mode is never changed.
+
+Staging, archival and publication fail closed when a private path is unignored, tracked, symlinked, permissive, unreadable, replaced while it is read, or outside the private root. A refusal preserves the existing bytes: the workflow never overwrites a private copy, never deletes raw material, and never repairs a private path it does not trust. An interrupted write leaves the partial bytes in place for operator review instead of deleting them.
+
+Retention is explicit. Raw material is retained privately, and the workflow never deletes it. The only private copy the CLI removes is its own staged duplicate, and only after the archive copy has been verified to hold the exact version. The source inbox file is left untouched by staging and by archival.
+
+These checks are point-in-time. Ignore rules, file modes and Git state reduce accidental exposure; they are not isolation. Processes running as the same OS user, backups and privileged tools can read private storage, and a same-user process can change a file between the check and the write.
+
 ## Data minimization and review
 
 `pb capture` accepts an explicit summary and optional in-repository evidence paths. It does not scrape transcripts or confirm that a human approved the content. Keep raw conversation, credentials, private keys, and unrelated personal data out of the repository. Review every proposed capture before writing it.
