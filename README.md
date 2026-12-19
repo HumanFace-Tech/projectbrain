@@ -101,6 +101,19 @@ pb curate inbox   # preview pending capture reconciliation
 
 These commands assume the package is installed in the active environment and run from the target repository. From a source checkout, install it with `python -m pip install .` first, or run `python -m projectbrain --root /path/to/project COMMAND` from the checkout after installing the package dependencies.
 
+`pb status` now reports knowledge and inbox counts first, followed by local run
+history and privacy-limited Git diagnostics. The JSON schema intentionally
+breaks from the earlier Git-only report: Git path fields were removed. Pending
+counts, the blocked count, and the estimate input basis have explicit
+exactness flags; blocked-count exactness depends on inbox enumeration, not
+journal availability. Truncated inbox scans report enumeration-order partial
+counts. Git diagnostics expose no paths, branch names, or upstream names.
+Status does not invoke a model or print raw inbox or knowledge content. The
+terminal menu's **Inspect / status** action displays the same status as
+readable rows. See
+[curation](docs/curation.md#knowledge-first-status) for field definitions and
+incomplete-scan behavior.
+
 Use `python -m projectbrain <command> --help` for command-specific options. CLI modes are `initial`, `inbox`, `changes`, `lint`, and `full`. `changes` means current local uncommitted, staged, and untracked changes outside the knowledge directory. It is not a commit cursor or a complete history review. Temporary curation manifests are excluded from discovery and `changes`. Scheduling, a durable queue, and background curation are not implemented.
 
 ## Knowledge ownership

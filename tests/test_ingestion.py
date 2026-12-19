@@ -25,6 +25,30 @@ from projectbrain.repository import Config, capture, initialize
 HARNESS_COMMANDS = {"opencode", "hermes"}
 
 
+class _FakeDirEntry:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+class _FakeScandir:
+    def __init__(self, entries, on_close) -> None:
+        self._entries = iter(entries)
+        self._on_close = on_close
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        self._on_close()
+        return False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._entries)
+
+
 @contextlib.contextmanager
 def patched_harness_run(**mock_kwargs: object):
     real_run = subprocess.run
@@ -450,6 +474,141 @@ class ClassificationTests(InboxCase):
         with patch("projectbrain.ingestion.MAX_INBOX_ENTRIES", 1), \
                 self.assertRaisesRegex(ProjectBrainError, "incomplete"):
             pending_inbox(self.root, Config())
+
+
+class BoundedEnumerationTests(InboxCase):
+    def test_large_directory_is_enumerated_only_to_the_budget(self) -> None:
+        entry_limit = 3
+        consumed = {"count": 0}
+        closed = {"done": False}
+        real_scandir = os.scandir
+
+        def entries():
+            for index in range(1_000_000):
+                consumed["count"] += 1
+                if consumed["count"] > entry_limit + 2:
+                    raise AssertionError("directory enumeration is unbounded")
+                yield _FakeDirEntry(f"entry-{index:08d}.txt")
+
+        fake = _FakeScandir(
+            entries(), on_close=lambda: closed.__setitem__("done", True)
+        )
+
+        def scandir(path: object):
+            if isinstance(path, int):
+                return fake
+            return real_scandir(path)
+
+        with (
+            patch("projectbrain.ingestion.MAX_INBOX_ENTRIES", entry_limit),
+            patch(
+                "projectbrain.ingestion._secure_io_supported", return_value=True
+            ),
+            patch(
+                "projectbrain.ingestion.os.listdir",
+                side_effect=AssertionError("unbounded directory listing"),
+            ),
+            patch("projectbrain.ingestion.os.scandir", side_effect=scandir),
+        ):
+            scan = classify_inbox(self.root, Config())
+        self.assertLessEqual(consumed["count"], entry_limit + 1)
+        self.assertTrue(closed["done"])
+        self.assertTrue(scan.truncated)
+        self.assertFalse(scan.complete)
+        self.assertEqual(scan.reason, "inbox entry limit reached")
+        self.assertEqual(len(scan.inputs), entry_limit)
+
+    def test_scandir_open_failure_fails_closed(self) -> None:
+        self.write_text("knowledge/inbox/note.txt", "note\n")
+        real_scandir = os.scandir
+
+        def scandir(path: object):
+            if isinstance(path, int):
+                raise OSError("directory read failed")
+            return real_scandir(path)
+
+        with (
+            patch(
+                "projectbrain.ingestion._secure_io_supported", return_value=True
+            ),
+            patch("projectbrain.ingestion.os.scandir", side_effect=scandir),
+        ):
+            scan = classify_inbox(self.root, Config())
+        self.assertTrue(scan.truncated)
+        self.assertFalse(scan.complete)
+        self.assertEqual(scan.reason, "inbox directory inaccessible")
+        self.assertEqual(scan.inputs, ())
+
+    def test_scandir_iteration_failure_fails_closed_and_closes(self) -> None:
+        self.write_text("knowledge/inbox/note.txt", "note\n")
+        closed = {"done": False}
+        real_scandir = os.scandir
+
+        def entries():
+            yield _FakeDirEntry("note.txt")
+            raise OSError("directory read failed")
+
+        fake = _FakeScandir(
+            entries(), on_close=lambda: closed.__setitem__("done", True)
+        )
+
+        def scandir(path: object):
+            if isinstance(path, int):
+                return fake
+            return real_scandir(path)
+
+        with (
+            patch(
+                "projectbrain.ingestion._secure_io_supported", return_value=True
+            ),
+            patch("projectbrain.ingestion.os.scandir", side_effect=scandir),
+        ):
+            scan = classify_inbox(self.root, Config())
+        self.assertTrue(closed["done"])
+        self.assertTrue(scan.truncated)
+        self.assertFalse(scan.complete)
+        self.assertEqual(scan.reason, "inbox directory inaccessible")
+        self.assertEqual(scan.inputs, ())
+
+    def test_scan_is_deterministic_within_budget_and_truncates_over_limit(self) -> None:
+        for name in ("c.txt", "a.txt", "b.txt"):
+            self.write_text(f"knowledge/inbox/{name}", f"{name}\n")
+        real_scandir = os.scandir
+
+        def reversed_scandir(path: object):
+            if not isinstance(path, int):
+                return real_scandir(path)
+            with real_scandir(path) as entries:
+                names = [entry.name for entry in entries]
+            return _FakeScandir(
+                (_FakeDirEntry(name) for name in reversed(names)),
+                on_close=lambda: None,
+            )
+
+        with (
+            patch(
+                "projectbrain.ingestion._secure_io_supported", return_value=True
+            ),
+            patch(
+                "projectbrain.ingestion.os.scandir", side_effect=reversed_scandir
+            ),
+        ):
+            with patch("projectbrain.ingestion.MAX_INBOX_ENTRIES", 10):
+                complete = classify_inbox(self.root, Config())
+            with patch("projectbrain.ingestion.MAX_INBOX_ENTRIES", 3):
+                limited = classify_inbox(self.root, Config())
+        expected = [
+            f"knowledge/inbox/{name}" for name in ("a.txt", "b.txt", "c.txt")
+        ]
+        self.assertTrue(complete.complete)
+        self.assertFalse(complete.truncated)
+        self.assertEqual([item.path for item in complete.inputs], expected)
+        self.assertFalse(limited.complete)
+        self.assertTrue(limited.truncated)
+        self.assertEqual(limited.reason, "inbox entry limit reached")
+        self.assertEqual(
+            [item.path for item in limited.inputs], expected[:2]
+        )
 
 
 class SharedClassificationTests(InboxCase):

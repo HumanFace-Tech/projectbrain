@@ -53,6 +53,7 @@ from .installer import (
     profile_notice,
     summarize_install,
 )
+from .knowledge_status import status_report
 from .repository import (
     SELECTION_HARNESSES,
     capture,
@@ -62,7 +63,6 @@ from .repository import (
     load_config,
     repository_root,
     save_config,
-    status,
 )
 from .validation import LIMITS, validate
 
@@ -447,7 +447,7 @@ def execute(args: argparse.Namespace) -> int:
         }, indent=2, ensure_ascii=True))
         return 0
     if args.command == "status":
-        print(json.dumps(status(root), indent=2))
+        print(json.dumps(status_report(root), indent=2, ensure_ascii=True))
         return 0
     if args.command == "journal":
         return journal_command(args, root)

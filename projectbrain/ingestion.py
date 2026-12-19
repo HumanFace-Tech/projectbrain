@@ -32,6 +32,7 @@ import stat as stat_module
 import subprocess
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from itertools import islice
 from pathlib import Path
 
 from . import repository
@@ -1323,7 +1324,7 @@ def _secure_io_supported() -> bool:
     return (
         os.open in os.supports_dir_fd
         and os.stat in os.supports_dir_fd
-        and os.listdir in os.supports_fd
+        and os.scandir in os.supports_fd
     )
 
 
@@ -1494,6 +1495,24 @@ def _private_entry_identity(
     return (info.st_dev, info.st_ino), ""
 
 
+def _bounded_names(dir_fd: int, limit: int) -> tuple[list[str] | None, str]:
+    """Enumerate at most limit names from dir_fd and sort them.
+
+    The caller passes the remaining entry budget plus one, so a directory
+    over budget is still sorted far enough to report the limit, while a
+    directory within budget is read in full and sorted deterministically.
+    """
+    names: list[str] = []
+    try:
+        with os.scandir(dir_fd) as entries:
+            for entry in islice(entries, limit):
+                names.append(entry.name)
+    except OSError:
+        return None, "inbox directory inaccessible"
+    names.sort()
+    return names, ""
+
+
 def _walk_directory(
     dir_fd: int,
     prefix: tuple[str, ...],
@@ -1503,11 +1522,11 @@ def _walk_directory(
 ) -> None:
     if state["stop"]:
         return
-    try:
-        names = sorted(os.listdir(dir_fd))
-    except OSError:
+    remaining = max(0, bounds["entries"] - int(state["visited"]))
+    names, error = _bounded_names(dir_fd, remaining + 1)
+    if names is None:
         state["truncated"] = True
-        state["reason"] = "inbox directory inaccessible"
+        state["reason"] = error
         state["stop"] = True
         return
     records = state["records"]

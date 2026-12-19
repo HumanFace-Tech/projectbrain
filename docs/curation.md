@@ -91,6 +91,95 @@ against accidental unsafe paths and cooperating writers, not hostile processes
 running as the same operating-system user. A readable history is not proof
 that its records are authentic.
 
+## Knowledge-first status
+
+`pb status` prints a JSON report of local inbox, knowledge, run-history, and Git
+metadata. The terminal menu's **Inspect / status** action presents the same
+report as readable rows. Neither route launches a model or prints inbox or
+knowledge file contents.
+
+The JSON report starts with these counts:
+
+- `pending_receipts` counts pending capture receipts from the bounded inbox
+  classifier, excluding exact `(input_id, digest)` versions whose journal
+  state is `acknowledged` or `archived`. A changed digest is a new version.
+  `pending_receipts_exact` is true only when both inbox enumeration and journal
+  lookup complete.
+- `raw_drops` counts pending raw inputs that are not blocked and have no exact
+  acknowledged or archived journal version. This is a pending count, not a
+  count of files physically present. Archiving does not remove the inbox file.
+  `raw_drops_exact` uses the same completeness condition as
+  `pending_receipts_exact`.
+- `blocked_inputs` counts entries the classifier marks blocked, including
+  unsupported or unsafe files and invalid receipts.
+  `blocked_inputs_exact` is true when inbox enumeration completed. It is false
+  for an incomplete or truncated inbox scan, but an unavailable journal alone
+  does not affect it because journal state does not determine whether an entry
+  is blocked.
+- `canonical_pages` counts valid pages with canonical frontmatter outside the
+  inbox and control files. Malformed or incomplete frontmatter is not counted.
+- `catalog_records` counts valid canonical pages using the source-catalog
+  convention (`type: concept` and an `id` beginning `source-`). A project's
+  catalog location alone does not identify a record.
+- `folders` counts distinct directories below the knowledge path that directly
+  contain a counted page or catalog record. Root-level pages add no folder;
+  this is not a semantic concept count.
+
+`inbox_complete` and `knowledge_complete` qualify the corresponding counts.
+When either scan is incomplete, its count is only what the bounded scan
+observed, not an exhaustive total. Missing configuration or repository roots,
+unsafe or unreadable entries, truncation, and an unavailable or malformed
+private inbox journal fail closed rather than being reported as an empty,
+complete project. Fixed `inbox_reason` and `knowledge_reason` fields explain
+incomplete scans without exposing paths or raw classifier reasons. If either
+bounded scan is truncated, its observed counts reflect entries visited in
+filesystem enumeration order. They are partial counts, not a stable sample,
+and may differ between runs. If journal lookup fails, observed pending counts
+may include versions that were already acknowledged or archived because those
+exclusions could not be checked. `pending_receipts_exact` and `raw_drops_exact`
+are then false, while `blocked_inputs_exact` remains true if inbox enumeration
+completed. If the report cannot scan at all because secure traversal is
+unsupported or configuration or the repository root is unavailable, all
+three exactness flags are false and all three inbox counts are zero.
+
+The `runs` object includes history availability, the latest attempt, latest
+success and latest partial result, counts for `success`, `partial`, `failure`,
+and `cancelled`, and lock-file presence. A successful outcome means the
+harness returned zero and post-run lint passed; it does not mean a person
+accepted the content. The report always sets `worker_liveness` to `unknown`.
+A lock file can remain after a process exits and is not evidence that a worker
+is active. `partial` means a nonzero harness exit, lint findings, or an
+unexpected error after invocation started. `failure` means the harness could
+not be launched. `cancelled` means a `KeyboardInterrupt` occurred after
+invocation started, including during post-run lint. A crash or `SIGTERM` is
+not guaranteed to produce a record.
+
+The duration estimate compares successful retained history samples with the
+same `inbox` scope and the current number of pending receipts after journal
+exclusions. `input_count_exact` says whether the estimate's input-count basis
+is exact. It is false when inbox enumeration or journal lookup is incomplete;
+the estimate is then `unavailable` with no range, rather than a range based on
+an observed partial count. Unreadable run history also makes the estimate
+unavailable. At least five comparable samples produce the historical minimum
+and maximum duration. Fewer produce `unknown` with no range. The estimate is
+historical, not a deadline. The 50-sample retention limit applies across scopes
+and input counts, so unrelated runs can evict comparable samples. Recorded run
+duration starts just before harness invocation and ends after post-run lint;
+it includes lint time.
+
+The optional `git` object reports whether the worktree is dirty, a changed-file
+count, the HEAD commit ID, and a `has_upstream` boolean. If a local tracking
+ref exists and Git can compare it, `ahead` and `behind` count commits relative
+to that ref. The report does not include file paths, branch names, or upstream
+names. Remote state is not checked; `remote` and remote freshness are reported
+as unknown. Git diagnostics use bounded local commands and do not fetch or
+contact a network.
+
+This is an intentional breaking change from the earlier Git-only `pb status`
+JSON. Knowledge and run data now lead the report; Git data is secondary, and
+the prior Git path fields are removed. Consumers that depended on those fields
+must update to the current count and metadata schema.
+
 ## Safe reconciliation rules
 
 The bundled skill directs the curator to:
@@ -224,7 +313,7 @@ An existing archive destination is never overwritten. It is accepted only when i
 
 The staged copy that the archived copy replaced is removed after the transition. It is removed only when it still holds the archived version and still is the same entry, and the entry is checked again immediately before it is removed, so a copy that was swapped or widened in the meantime is left in place for review. A removal that fails is reported in the `cleanup_error` field of the command result and as a content-free warning on stderr, while the journal keeps the archived state, so the archive stays truthful. The removal is retried with the same `pb journal archive <input-id> <digest>` command, which checks the archived copy again and tries the removal again.
 
-Each command prints JSON metadata and exits non-zero with a `pb:` message when a transition is refused. `pb journal list` is read-only: it never creates the private directory, the lock file or the journal, it never changes Git state, and it reports an absent journal as an empty list. `pb journal recover` is the exception; it creates the private journal storage when it does not exist yet, so treat it as a local state operation. Creating that storage also stops every model-backed curation run until it is moved out of the repository. Journal states are not part of `pb status` yet.
+Each command prints JSON metadata and exits non-zero with a `pb:` message when a transition is refused. `pb journal list` is read-only: it never creates the private directory, the lock file or the journal, it never changes Git state, and it reports an absent journal as an empty list. `pb journal recover` is the exception; it creates the private journal storage when it does not exist yet, so treat it as a local state operation. Creating that storage also stops every model-backed curation run until it is moved out of the repository. `pb status` uses exact acknowledged or archived journal versions to exclude completed inputs from pending counts; it does not expose journal records or states.
 
 The journal file is bounded. It holds at most 1,000,000 bytes, at most 5,000 records, and at most 64 state transitions per record. A non-blocked record describes an input of at most 1,000,000 bytes; a blocked record can report its actual observed size up to 2^63 - 1 bytes as metadata. The caps are exact: a journal that sits on a cap is still readable, and a transition beyond a cap is refused. The toolkit never compacts the journal and never drops a record. An acknowledged or archived version stays in the journal, no transition removes another record, and there is no command that prunes it. When a cap is reached, the transition fails closed with a fixed reason such as `journal record limit reached`, `journal history limit reached`, or `journal is too large`, the journal keeps every record it had, and the recovery is operator-reviewed: inspect the private journal by hand, decide which versions are finished, and act on the file yourself.
 

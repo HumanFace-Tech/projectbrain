@@ -38,6 +38,7 @@ from .installer import (
     profile_notice,
     summarize_install,
 )
+from .knowledge_status import status_report
 from .model_catalog import ModelCatalog, advertised_models
 from .repository import (
     CONFIG_NAME,
@@ -50,7 +51,6 @@ from .repository import (
     load_config,
     repository_root,
     save_config,
-    status,
 )
 
 MODE_DESCRIPTIONS = {
@@ -565,15 +565,172 @@ def capture_note(root: Path) -> int:
     return 0
 
 
+def _record_label(record: object) -> str:
+    if not isinstance(record, dict):
+        return "none"
+    return (f"{record.get('outcome', 'unknown')} - {record.get('scope', 'unknown')} "
+            f"with {record.get('input_count', 'unknown')} input(s), "
+            f"{record.get('duration_ms', 'unknown')} ms")
+
+
+def _run_state_label(runs: dict[str, object]) -> str:
+    if not runs.get("available"):
+        reason = runs.get("reason") or "unknown"
+        return f"unavailable ({reason})"
+    state = runs.get("state")
+    if state == "no-runs":
+        if runs.get("lock_present") or runs.get("curation_lock_present"):
+            return "no recorded run; lock file present (liveness unknown)"
+        return "no recorded run"
+    return str(state)
+
+
+def _lock_label(runs: dict[str, object]) -> str:
+    labels = []
+    if runs.get("lock_present"):
+        labels.append("run-history lock present")
+    if runs.get("curation_lock_present"):
+        labels.append("curation lock present")
+    if not labels:
+        return "none"
+    return ", ".join(labels) + "; liveness unknown"
+
+
+def _count_label(count: object, exact: object, reason: object) -> str:
+    """Render one count and mark it when it is not an exact total."""
+    text = str(count)
+    if exact is True:
+        return text
+    detail = str(reason) if reason else ""
+    if detail:
+        return f"{text} (unverified: {detail})"
+    return f"{text} (unverified)"
+
+
+def _blocked_label(report: dict[str, object]) -> str:
+    """Render the blocked count and mark it when it is a lower bound.
+
+    The blocked count comes from the bounded inbox scan, so its exactness is
+    the scan's own completeness, which the report states in
+    ``blocked_inputs_exact``. A journal that cannot be read does not change
+    which inbox entries are blocked, so it does not make this count a lower
+    bound.
+    """
+    count = str(report.get("blocked_inputs", 0))
+    if report.get("blocked_inputs_exact") is True:
+        return count
+    reason = str(report.get("inbox_reason") or "")
+    if reason:
+        return f"{count} (unverified: lower bound; {reason})"
+    return f"{count} (unverified: lower bound)"
+
+
+def _estimate_label(estimate: object) -> str:
+    if not isinstance(estimate, dict):
+        return "unknown"
+    basis = f"{estimate.get('scope', 'inbox')} with {estimate.get('input_count', 0)} input(s)"
+    if estimate.get("input_count_exact") is False:
+        basis = f"{basis}, unverified"
+    status_value = estimate.get("status")
+    if status_value == "historical":
+        return (f"{estimate.get('min_ms')}-{estimate.get('max_ms')} ms ({basis}, "
+                f"{estimate.get('samples')} comparable successful runs; "
+                "rough local historical range)")
+    if status_value == "unavailable":
+        # An unavailable estimate has two causes: a history that cannot be
+        # read, and a basis the report could not count. The report names the
+        # cause, so the label has to keep the two apart.
+        reason = estimate.get("reason")
+        if reason:
+            return f"unknown ({reason}; {basis})"
+        return f"unknown (history unavailable; {basis})"
+    return (f"unknown ({basis}; {estimate.get('samples')} comparable successful run(s), "
+            "needs at least 5)")
+
+
 def inspect(root: Path) -> int:
     section("Inspect / status")
-    facts = status(root)
-    config = load_config(root)
-    review_settings(root, config, effective_selection(config))
-    summary([("Working tree", "modified" if facts["dirty"] else "clean"),
-             ("HEAD", facts["head"] or "no commits"),
-             ("Upstream", facts["upstream"] or "none"), ("Remote", facts["remote"]),
-             ("Freshness", facts["freshness"])])
+    report = status_report(root)
+    runs = report["runs"]
+    assert isinstance(runs, dict)
+    outcome_counts = runs.get("outcome_counts")
+    if isinstance(outcome_counts, dict):
+        outcomes = ", ".join(
+            f"{name}={outcome_counts.get(name, 0)}"
+            for name in ("success", "partial", "failure", "cancelled")
+        )
+    else:
+        outcomes = "unavailable"
+    inbox_scan = ("complete" if report["inbox_complete"]
+                  else f"incomplete ({report['inbox_reason'] or 'unknown'})")
+    knowledge_scan = ("complete" if report["knowledge_complete"]
+                      else f"incomplete ({report['knowledge_reason'] or 'unknown'})")
+    summary([
+        ("Pending receipts", _count_label(
+            report["pending_receipts"],
+            report.get("pending_receipts_exact"),
+            report.get("inbox_reason"),
+        )),
+        ("Raw drops (pending)", _count_label(
+            report["raw_drops"],
+            report.get("raw_drops_exact"),
+            report.get("inbox_reason"),
+        )),
+        ("Blocked inputs", _blocked_label(report)),
+        ("Inbox scan", inbox_scan),
+        ("Canonical pages", report["canonical_pages"]),
+        ("Catalog records", report["catalog_records"]),
+        ("Folders", report["folders"]),
+        ("Knowledge scan", knowledge_scan),
+        ("Run state", _run_state_label(runs)),
+        ("Latest attempt", _record_label(runs.get("latest_attempt"))),
+        ("Latest success", _record_label(runs.get("latest_success"))),
+        ("Latest partial", _record_label(runs.get("latest_partial"))),
+        ("Run outcomes", outcomes),
+        ("Lock files", _lock_label(runs)),
+        ("Worker liveness", "unknown (a lock file does not prove an active worker)"),
+        ("Duration estimate", _estimate_label(runs.get("estimate"))),
+    ])
+    try:
+        config = load_config(root)
+        selection = effective_selection(config)
+        summary([
+            ("Harness", (
+                f"{selection.harness or 'harness default (OpenCode)'} "
+                f"({selection.harness_source})"
+            )),
+            ("Model", (
+                f"{selection.model or 'inherited; provider, cost and endpoint unknown'} "
+                f"({selection.model_source})"
+            )),
+            ("Hermes provider", (
+                f"{selection.provider or 'none / inherited for Hermes'} "
+                f"({selection.provider_source})"
+            )),
+        ])
+    except (ProjectBrainError, OSError):
+        summary([("Settings", "unavailable")])
+    git = report["git"]
+    assert isinstance(git, dict)
+    if git.get("available"):
+        git_rows = [
+            ("Working tree", "modified" if git.get("dirty") else "clean"),
+            ("Changed files", git.get("changed_files")),
+            ("HEAD", git.get("head") or "no commits"),
+            (
+                "Upstream tracking",
+                "configured" if git.get("has_upstream") else "none",
+            ),
+            ("Remote", git.get("remote")),
+            ("Freshness", git.get("freshness")),
+        ]
+        if "ahead" in git and "behind" in git:
+            git_rows.append(
+                ("Tracking", f"{git['ahead']} ahead, {git['behind']} behind")
+            )
+        summary(git_rows)
+    else:
+        summary([("Git diagnostics", f"unavailable ({git.get('reason')})")])
     return 0
 
 

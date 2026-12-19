@@ -25,7 +25,7 @@
 ## 4. Knowledge status
 
 - [x] 4.1 Persist privacy-minimal per-worktree attempt/success data and bounded timing samples; test malformed state, partial runs, stale locks, retention and calibrated ranges versus unknown (PB-013; depends on 3.5). Evidence: `tests/test_run_history.py` and `tests/test_curation_history.py`; history is best effort and does not establish semantic acceptance.
-- [ ] 4.2 Render knowledge-first CLI and wizard reports with distinct receipt, raw, blocked, page, catalog and folder counts plus optional Git diagnostics. Verify JSON/plain output, no-secret output, no model invocation, and empty-project behavior; document output definitions (PB-014).
+- [x] 4.2 Render knowledge-first CLI and wizard reports with distinct receipt, raw, blocked, page, catalog and folder counts plus optional Git diagnostics. Verify JSON/plain output, no-secret output, no model invocation, and empty-project behavior; document output definitions (PB-014). Evidence: staged snapshot passed 761 tests with a synthetic Git baseline, Ruff, wheel lifecycle and strict OpenSpec validation.
 - [ ] 4.3 Close the feature with one `@code-critique` review of the counts, estimation evidence and privacy; rerun affected tests after fixes.
 
 ## 5. Terminal onboarding and delivery
