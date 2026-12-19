@@ -3,14 +3,18 @@
 This module is an additive offline review layer over an already private staged
 inbox input. A person acting as curator supplies the exact candidate rewrite
 bytes; the module stores a private proposal binding those bytes, the source
-version, a destination token and the expected destination state. Approval is
-an explicit boolean decision bound to the same exact values. Nothing here
-publishes or archives content, changes the inbox journal, modifies capture or
-receipt eligibility, or launches a model or native harness.
+version, the configured knowledge directory, an exact canonical destination
+path and the expected destination state. Actual destination state is inspected
+read-only against the bound path and configuration. Approval is an explicit
+boolean decision bound to the same exact values. Nothing here publishes or
+archives content, changes the inbox journal, modifies capture or receipt
+eligibility, or launches a model or native harness.
 
 The candidate bytes live in a private file under
 ``.projectbrain-private/inbox/review/candidates/``. Metadata records hold only
-source/destination/digest/size bindings and review decisions. Operational
+source/knowledge-path/destination/digest/size bindings and review decisions.
+State schema version 1 used an opaque destination token and is refused with an
+explicit migration reason instead of being reinterpreted as a path. Operational
 views, manifests, errors and the state file never contain candidate content.
 Interactive human approval renders the exact binding and a canonical,
 injective, ASCII-only escaped candidate preview immediately before asking for
@@ -62,6 +66,7 @@ from pathlib import Path
 
 from . import inbox_journal, ingestion, sensitivity_approval
 from .errors import ProjectBrainError
+from .repository import load_config
 from .safepath import safe_relative
 from .sensitivity_approval import (
     REASON_NOT_APPROVED,
@@ -85,9 +90,12 @@ __all__ = [
     "PRIVATE_REVIEW_DIR",
     "PRIVATE_REVIEW_LOCK",
     "PRIVATE_REVIEW_STATE",
+    "REASON_CONFIGURED_KNOWLEDGE_PATH",
+    "REASON_DESTINATION_MISMATCH",
     "REASON_DIRECTORY_SYNC_REQUIRED",
     "REASON_INTERACTIVE_APPROVAL_REQUIRED",
     "REASON_RECOVERY_REQUIRED",
+    "REASON_STATE_MIGRATION",
     "RECOVERY_REQUIRED_STATUS",
     "STATE_VERSION",
     "CandidateInput",
@@ -110,7 +118,7 @@ PRIVATE_REVIEW_DIR = f"{ingestion.PRIVATE_INBOX}/review"
 PRIVATE_REVIEW_STATE = f"{PRIVATE_REVIEW_DIR}/state.json"
 PRIVATE_REVIEW_LOCK = f"{PRIVATE_REVIEW_DIR}/review.lock"
 PRIVATE_REVIEW_CANDIDATES_DIR = f"{PRIVATE_REVIEW_DIR}/candidates"
-STATE_VERSION = 1
+STATE_VERSION = 2
 MAX_CANDIDATE_BYTES = sensitivity_approval.MAX_CANDIDATE_BYTES
 MAX_STATE_BYTES = 1_000_000
 MAX_RECORDS = 2000
@@ -126,6 +134,14 @@ REASON_DIRECTORY_SYNC_REQUIRED = (
 REASON_INTERACTIVE_APPROVAL_REQUIRED = (
     "approval requires interactive confirmation under the review lock"
 )
+REASON_CONFIGURED_KNOWLEDGE_PATH = "configured knowledge path is unavailable"
+REASON_DESTINATION_MISMATCH = (
+    "the destination state does not match the expected destination state"
+)
+REASON_STATE_MIGRATION = (
+    "review storage version 1 requires explicit migration; "
+    "destination tokens are not reinterpreted as paths"
+)
 
 _INPUT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -140,6 +156,7 @@ _RECORD_KEYS = frozenset({
     "proposal_id",
     "source_id",
     "source_digest",
+    "knowledge_path",
     "destination",
     "expected_destination_state",
     "candidate_digest",
@@ -151,6 +168,7 @@ _REVIEW_KEYS = frozenset({
     "approved",
     "source_id",
     "source_digest",
+    "knowledge_path",
     "destination",
     "expected_destination_state",
     "candidate_digest",
@@ -203,6 +221,7 @@ class StoredProposal:
 
     proposal_id: str
     source: SourceVersion
+    knowledge_path: str
     destination: str
     expected_destination_state: DestinationState
     candidate_digest: str
@@ -233,6 +252,7 @@ class StoredProposal:
         return {
             "proposal_id": self.proposal_id,
             "source": self.source.manifest(),
+            "knowledge_path": self.knowledge_path,
             "destination": self.destination,
             "expected_destination_state": (
                 self.expected_destination_state.manifest()
@@ -300,6 +320,7 @@ class ReviewResult:
             "changed": self.changed,
             "proposal_id": proposal.proposal_id if proposal else None,
             "source": proposal.source.manifest() if proposal else None,
+            "knowledge_path": proposal.knowledge_path if proposal else None,
             "destination": proposal.destination if proposal else None,
             "expected_destination_state": (
                 proposal.expected_destination_state.manifest()
@@ -422,6 +443,7 @@ def proposal_id_for(
     *,
     source_id: str,
     source_digest: str,
+    knowledge_path: str,
     destination: str,
     expected_destination_state: DestinationState,
     candidate_digest: str,
@@ -430,6 +452,7 @@ def proposal_id_for(
     """Return the deterministic content-free ID for one exact binding."""
     binding = {
         "source": {"source_id": source_id, "digest": source_digest},
+        "knowledge_path": knowledge_path,
         "destination": destination,
         "expected_destination_state": (
             expected_destination_state.manifest()
@@ -447,6 +470,7 @@ def _proposal_id_for_proposal(proposal: RewriteProposal) -> str:
     return proposal_id_for(
         source_id=proposal.source.source_id,
         source_digest=proposal.source.digest,
+        knowledge_path=proposal.knowledge_path,
         destination=proposal.destination,
         expected_destination_state=proposal.expected_destination_state,
         candidate_digest=proposal.candidate_digest,
@@ -480,6 +504,7 @@ def _record_from_proposal(
     return StoredProposal(
         proposal_id=_proposal_id_for_proposal(proposal),
         source=proposal.source,
+        knowledge_path=proposal.knowledge_path,
         destination=proposal.destination,
         expected_destination_state=proposal.expected_destination_state,
         candidate_digest=proposal.candidate_digest,
@@ -491,6 +516,7 @@ def _record_from_proposal(
 def _same_binding(record: StoredProposal, proposal: RewriteProposal) -> bool:
     return (
         record.source == proposal.source
+        and record.knowledge_path == proposal.knowledge_path
         and record.destination == proposal.destination
         and record.expected_destination_state
         == proposal.expected_destination_state
@@ -507,6 +533,7 @@ def _parse_review(raw: object, record: StoredProposal) -> RewriteReview | None:
         raise _BlockedError(_state_reason())
     source_id = raw["source_id"]
     source_digest = raw["source_digest"]
+    knowledge_path = raw["knowledge_path"]
     destination = raw["destination"]
     expected_state = _parse_state_value(raw["expected_destination_state"])
     candidate_digest = raw["candidate_digest"]
@@ -514,6 +541,7 @@ def _parse_review(raw: object, record: StoredProposal) -> RewriteReview | None:
     if (
         not isinstance(source_id, str)
         or not isinstance(source_digest, str)
+        or not isinstance(knowledge_path, str)
         or not isinstance(destination, str)
         or not isinstance(candidate_digest, str)
         or type(candidate_size) is not int
@@ -522,6 +550,7 @@ def _parse_review(raw: object, record: StoredProposal) -> RewriteReview | None:
     review = RewriteReview(
         approved=raw["approved"],  # type: ignore[arg-type]
         source=SourceVersion(source_id, source_digest),
+        knowledge_path=knowledge_path,
         destination=destination,
         expected_destination_state=expected_state,
         candidate_digest=candidate_digest,
@@ -531,6 +560,7 @@ def _parse_review(raw: object, record: StoredProposal) -> RewriteReview | None:
         raise _BlockedError(_state_reason())
     if (
         review.source != record.source
+        or review.knowledge_path != record.knowledge_path
         or review.destination != record.destination
         or review.expected_destination_state
         != record.expected_destination_state
@@ -547,6 +577,7 @@ def _parse_record(entry: object) -> StoredProposal:
     proposal_id = entry["proposal_id"]
     source_id = entry["source_id"]
     source_digest = entry["source_digest"]
+    knowledge_path = entry["knowledge_path"]
     destination = entry["destination"]
     candidate_digest = entry["candidate_digest"]
     candidate_size = entry["candidate_size"]
@@ -555,6 +586,7 @@ def _parse_record(entry: object) -> StoredProposal:
         or not _valid_proposal_id(proposal_id)
         or not isinstance(source_id, str)
         or not isinstance(source_digest, str)
+        or not isinstance(knowledge_path, str)
         or not isinstance(destination, str)
         or not isinstance(candidate_digest, str)
         or type(candidate_size) is not int
@@ -562,7 +594,9 @@ def _parse_record(entry: object) -> StoredProposal:
         raise _BlockedError(_state_reason())
     if sensitivity_approval._source_fields_reason(source_id, source_digest):
         raise _BlockedError(_state_reason())
-    if sensitivity_approval._destination_reason(destination):
+    if sensitivity_approval._knowledge_path_reason(knowledge_path):
+        raise _BlockedError(_state_reason())
+    if sensitivity_approval._destination_reason(knowledge_path, destination):
         raise _BlockedError(_state_reason())
     if (
         not _SHA256.fullmatch(candidate_digest)
@@ -574,6 +608,7 @@ def _parse_record(entry: object) -> StoredProposal:
     record = StoredProposal(
         proposal_id=proposal_id,
         source=SourceVersion(source_id, source_digest),
+        knowledge_path=knowledge_path,
         destination=destination,
         expected_destination_state=expected_state,
         candidate_digest=candidate_digest,
@@ -582,6 +617,7 @@ def _parse_record(entry: object) -> StoredProposal:
     expected_id = proposal_id_for(
         source_id=record.source.source_id,
         source_digest=record.source.digest,
+        knowledge_path=record.knowledge_path,
         destination=record.destination,
         expected_destination_state=record.expected_destination_state,
         candidate_digest=record.candidate_digest,
@@ -599,6 +635,7 @@ def _record_json(record: StoredProposal) -> dict[str, object]:
             "approved": record.review.approved,
             "source_id": record.review.source.source_id,
             "source_digest": record.review.source.digest,
+            "knowledge_path": record.review.knowledge_path,
             "destination": record.review.destination,
             "expected_destination_state": _state_json(
                 record.review.expected_destination_state
@@ -610,6 +647,7 @@ def _record_json(record: StoredProposal) -> dict[str, object]:
         "proposal_id": record.proposal_id,
         "source_id": record.source.source_id,
         "source_digest": record.source.digest,
+        "knowledge_path": record.knowledge_path,
         "destination": record.destination,
         "expected_destination_state": _state_json(
             record.expected_destination_state
@@ -651,6 +689,8 @@ def _parse_state(data: bytes) -> list[StoredProposal]:
     version = raw.get("version")
     if type(version) is not int:
         raise _BlockedError(_state_reason())
+    if version == 1:
+        raise _BlockedError(REASON_STATE_MIGRATION)
     if version != STATE_VERSION:
         raise _BlockedError("review storage version is unsupported")
     raw_records = raw.get("records")
@@ -1629,6 +1669,269 @@ def load_candidate_stream(stream: object) -> CandidateInput:
     return CandidateInput(True, "", data)
 
 
+def _configured_knowledge_path(worktree: Path) -> tuple[str | None, str]:
+    try:
+        return load_config(worktree).knowledge_path, ""
+    except (ProjectBrainError, OSError):
+        return None, REASON_CONFIGURED_KNOWLEDGE_PATH
+
+
+def _exact_entry_name(
+    parent_fd: int, name: str
+) -> tuple[bool, str]:
+    try:
+        with os.scandir(parent_fd) as entries:
+            for entry in entries:
+                if entry.name == name:
+                    return True, ""
+    except OSError:
+        return False, "destination path entry names cannot be verified"
+    return False, ""
+
+
+def _destination_dirs(
+    worktree: Path, dir_parts: tuple[str, ...]
+) -> tuple[int | None, tuple[tuple[int, int], ...], int, str]:
+    flags = ingestion._directory_flags()
+    try:
+        fd = os.open(worktree, flags)
+    except OSError:
+        return None, (), 0, "repository root is inaccessible"
+    identities: list[tuple[int, int]] = []
+    keep = False
+    try:
+        for index, part in enumerate(dir_parts):
+            exact_name, name_error = _exact_entry_name(fd, part)
+            if name_error:
+                return None, tuple(identities), index, name_error
+            try:
+                named = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                if exact_name:
+                    return (
+                        None,
+                        tuple(identities),
+                        index,
+                        "destination changed during inspection",
+                    )
+                return None, tuple(identities), index, ""
+            except OSError:
+                return None, tuple(identities), index, "destination path is inaccessible"
+            if not exact_name:
+                return (
+                    None,
+                    tuple(identities),
+                    index,
+                    "destination path contains a case or normalization alias",
+                )
+            if stat_module.S_ISLNK(named.st_mode):
+                return None, tuple(identities), index, "destination path contains a symlink"
+            if not stat_module.S_ISDIR(named.st_mode):
+                return None, tuple(identities), index, "destination path is not a directory"
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    return None, tuple(identities), index, "destination path contains a symlink"
+                if exc.errno == errno.ENOTDIR:
+                    return None, tuple(identities), index, "destination path is not a directory"
+                return None, tuple(identities), index, "destination path is inaccessible"
+            try:
+                opened = os.fstat(child)
+            except OSError:
+                os.close(child)
+                return None, tuple(identities), index, "destination changed during inspection"
+            exact_after, name_error = _exact_entry_name(fd, part)
+            if name_error or not exact_after:
+                os.close(child)
+                return (
+                    None,
+                    tuple(identities),
+                    index,
+                    name_error
+                    or "destination path contains a case or normalization alias",
+                )
+            if (
+                (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino)
+                or not stat_module.S_ISDIR(opened.st_mode)
+            ):
+                os.close(child)
+                return None, tuple(identities), index, "destination changed during inspection"
+            os.close(fd)
+            fd = child
+            identities.append((opened.st_dev, opened.st_ino))
+        keep = True
+        return fd, tuple(identities), len(dir_parts), ""
+    finally:
+        if not keep:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _destination_dirs_unchanged(
+    worktree: Path,
+    dir_parts: tuple[str, ...],
+    identities: tuple[tuple[int, int], ...],
+    reached: int,
+) -> bool:
+    fd, current, current_reached, error = _destination_dirs(worktree, dir_parts)
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return (
+        not error
+        and current_reached == reached
+        and current == identities
+    )
+
+
+def _inspect_destination(
+    worktree: Path, knowledge_path: str, destination: str
+) -> tuple[DestinationState | None, str]:
+    if (
+        sensitivity_approval._knowledge_path_reason(knowledge_path)
+        or sensitivity_approval._destination_reason(
+            knowledge_path, destination
+        )
+    ):
+        return None, sensitivity_approval.REASON_DESTINATION
+    parts = tuple(destination.split("/"))
+    knowledge_parts = tuple(knowledge_path.split("/"))
+    dir_parts = parts[:-1]
+    fd, identities, reached, error = _destination_dirs(worktree, dir_parts)
+    if error:
+        return None, error
+    state: DestinationState | None = None
+    try:
+        if reached < len(knowledge_parts):
+            return None, "knowledge directory is missing"
+        if reached < len(dir_parts):
+            state = DestinationState.absent()
+        else:
+            assert fd is not None
+            name = parts[-1]
+            exact_name, name_error = _exact_entry_name(fd, name)
+            if name_error:
+                return None, name_error
+            try:
+                named = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                if exact_name:
+                    return None, "destination changed during inspection"
+                state = DestinationState.absent()
+            except OSError:
+                return None, "destination path is inaccessible"
+            else:
+                if not exact_name:
+                    return (
+                        None,
+                        "destination path contains a case or normalization alias",
+                    )
+                if stat_module.S_ISLNK(named.st_mode):
+                    return None, "destination is a symlink"
+                if not stat_module.S_ISREG(named.st_mode):
+                    return None, "destination is not a regular file"
+                if named.st_nlink != 1:
+                    return None, "destination is a hard link alias"
+                try:
+                    target_fd = os.open(
+                        name, ingestion._file_flags(), dir_fd=fd
+                    )
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        return None, "destination is a symlink"
+                    return None, "destination is inaccessible"
+                try:
+                    before = os.fstat(target_fd)
+                    if not stat_module.S_ISREG(before.st_mode):
+                        return None, "destination is not a regular file"
+                    if before.st_nlink != 1:
+                        return None, "destination is a hard link alias"
+                    if (before.st_dev, before.st_ino) != (
+                        named.st_dev, named.st_ino
+                    ):
+                        return None, "destination changed during inspection"
+                    max_bytes = int(
+                        sensitivity_approval.MAX_DESTINATION_BYTES
+                    )
+                    if before.st_size > max_bytes:
+                        return None, "destination is too large"
+                    data = ingestion._read_fd(target_fd, max_bytes)
+                    after = os.fstat(target_fd)
+                    if (
+                        (after.st_dev, after.st_ino)
+                        != (before.st_dev, before.st_ino)
+                        or after.st_nlink != 1
+                        or after.st_size != before.st_size
+                        or len(data) != before.st_size
+                        or after.st_mtime_ns != before.st_mtime_ns
+                        or after.st_ctime_ns != before.st_ctime_ns
+                    ):
+                        return None, "destination changed during inspection"
+                    exact_after, name_error = _exact_entry_name(fd, name)
+                    if name_error:
+                        return None, name_error
+                    if not exact_after:
+                        return (
+                            None,
+                            "destination path contains a case or normalization alias",
+                        )
+                    try:
+                        again = os.stat(
+                            name, dir_fd=fd, follow_symlinks=False
+                        )
+                    except OSError:
+                        return None, "destination changed during inspection"
+                    if (
+                        (again.st_dev, again.st_ino)
+                        != (before.st_dev, before.st_ino)
+                        or not stat_module.S_ISREG(again.st_mode)
+                        or again.st_nlink != 1
+                        or again.st_size != before.st_size
+                        or again.st_mtime_ns != before.st_mtime_ns
+                        or again.st_ctime_ns != before.st_ctime_ns
+                    ):
+                        return None, "destination changed during inspection"
+                    state = DestinationState.present(
+                        hashlib.sha256(data).hexdigest(), len(data)
+                    )
+                finally:
+                    os.close(target_fd)
+        if not _destination_dirs_unchanged(
+            worktree, dir_parts, identities, reached
+        ):
+            return None, "destination changed during inspection"
+        assert state is not None
+        return state, ""
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _destination_binding_reason(
+    worktree: Path,
+    knowledge_path: str,
+    destination: str,
+    expected: DestinationState,
+    mismatch_reason: str,
+) -> str:
+    actual, reason = _inspect_destination(
+        worktree, knowledge_path, destination
+    )
+    if reason or actual is None:
+        return reason or sensitivity_approval.REASON_DESTINATION
+    if not sensitivity_approval._same_state(actual, expected):
+        return mismatch_reason
+    return ""
+
+
 def _blocked_result(
     reason: str, proposal_id: str | None = None
 ) -> ReviewResult:
@@ -1659,10 +1962,17 @@ def propose_review(
         return _blocked_result("invalid input digest")
     if isinstance(candidate, bytes) and len(candidate) > _candidate_limit():
         return _blocked_result(sensitivity_approval.REASON_CANDIDATE_SIZE)
+    worktree, error = ingestion._private_worktree(root)
+    if worktree is None:
+        return _blocked_result(error)
+    knowledge_path, config_error = _configured_knowledge_path(worktree)
+    if config_error or knowledge_path is None:
+        return _blocked_result(config_error)
     outcome = propose_rewrite(
         source_id=input_id,
         source_digest=digest,
         candidate=candidate,  # type: ignore[arg-type]
+        knowledge_path=knowledge_path,
         destination=destination,
         expected_destination_state=expected_destination_state,
     )
@@ -1671,9 +1981,15 @@ def propose_review(
     primitive = outcome.proposal
     proposal_id = _proposal_id_for_proposal(primitive)
     data = primitive.read_candidate()
-    worktree, error = ingestion._private_worktree(root)
-    if worktree is None:
-        return _blocked_result(error, proposal_id)
+    destination_error = _destination_binding_reason(
+        worktree,
+        knowledge_path,
+        destination,
+        expected_destination_state,
+        REASON_DESTINATION_MISMATCH,
+    )
+    if destination_error:
+        return _blocked_result(destination_error, proposal_id)
     source_error = _staged_source_reason(worktree, root, input_id, digest)
     if source_error:
         return _blocked_result(source_error, proposal_id)
@@ -1685,11 +2001,27 @@ def propose_review(
             review_parts,
             records,
         ):
+            current_knowledge, config_error = _configured_knowledge_path(
+                worktree
+            )
+            if config_error or current_knowledge != knowledge_path:
+                raise _BlockedError(
+                    config_error or REASON_CONFIGURED_KNOWLEDGE_PATH
+                )
             source_error = _staged_source_reason(
                 worktree, root, input_id, digest
             )
             if source_error:
                 raise _BlockedError(source_error)
+            destination_error = _destination_binding_reason(
+                worktree,
+                knowledge_path,
+                destination,
+                expected_destination_state,
+                REASON_DESTINATION_MISMATCH,
+            )
+            if destination_error:
+                raise _BlockedError(destination_error)
             existing = next(
                 (item for item in records if item.proposal_id == proposal_id),
                 None,
@@ -1721,6 +2053,24 @@ def propose_review(
             )
             if error:
                 raise _BlockedError(error)
+            current_knowledge, config_error = _configured_knowledge_path(
+                worktree
+            )
+            if config_error:
+                raise _BlockedError(config_error)
+            if current_knowledge != knowledge_path:
+                raise _BlockedError(
+                    sensitivity_approval.REASON_KNOWLEDGE_PATH_CHANGED
+                )
+            destination_error = _destination_binding_reason(
+                worktree,
+                knowledge_path,
+                destination,
+                expected_destination_state,
+                REASON_DESTINATION_MISMATCH,
+            )
+            if destination_error:
+                raise _BlockedError(destination_error)
             record = _record_from_proposal(primitive)
             _reread_state_matches(parent_fd, records)
             _write_state(
@@ -1759,6 +2109,7 @@ def _primitive_for_record(
         source_id=record.source.source_id,
         source_digest=record.source.digest,
         candidate=candidate,
+        knowledge_path=record.knowledge_path,
         destination=record.destination,
         expected_destination_state=record.expected_destination_state,
     )
@@ -1880,12 +2231,19 @@ def render_approval_binding(proposal: StoredProposal) -> str:
     state = json.dumps(
         proposal.expected_destination_state.manifest(), sort_keys=True
     )
+    knowledge_path = render_candidate_preview(
+        proposal.knowledge_path.encode("utf-8", "surrogatepass")
+    )
+    destination = render_candidate_preview(
+        proposal.destination.encode("utf-8", "surrogatepass")
+    )
     return (
         "Approval binding (unauthenticated caller assertion; authenticated: false)\n"
         f"proposal_id: {proposal.proposal_id}\n"
         f"source_id: {proposal.source.source_id}\n"
         f"source_digest: {proposal.source.digest}\n"
-        f"destination: {proposal.destination}\n"
+        f"knowledge_path: {knowledge_path}\n"
+        f"destination: {destination}\n"
         f"expected_destination_state: {state}\n"
         f"candidate_digest: {proposal.candidate_digest}\n"
         f"candidate_size: {proposal.candidate_size}\n"
@@ -1903,10 +2261,11 @@ def approve_review(
     The caller's ``confirm`` callback is responsible for displaying the exact
     candidate preview and binding to the human and asking for explicit
     confirmation. While the exclusive review lock is held, this function
-    verifies the staged source, candidate and state before the callback and
-    re-verifies all three after an affirmative confirmation before recording
-    the immutable approval. No publication occurs. A callback returning false
-    leaves no decision recorded and returns the fixed ``cancelled`` status.
+    verifies the configured knowledge path, actual destination state, staged
+    source, candidate and review state before the callback and re-verifies
+    them after an affirmative confirmation before recording the immutable
+    approval. No publication occurs. A callback returning false leaves no
+    decision recorded and returns the fixed ``cancelled`` status.
     """
     if not _valid_proposal_id(proposal_id):
         return _blocked_result("invalid proposal id")
@@ -1921,6 +2280,23 @@ def approve_review(
             records,
         ):
             record = _require_record(records, proposal_id)
+            current_knowledge, config_error = _configured_knowledge_path(
+                worktree
+            )
+            if config_error or current_knowledge != record.knowledge_path:
+                raise _BlockedError(
+                    config_error
+                    or sensitivity_approval.REASON_KNOWLEDGE_PATH_CHANGED
+                )
+            destination_error = _destination_binding_reason(
+                worktree,
+                record.knowledge_path,
+                record.destination,
+                record.expected_destination_state,
+                sensitivity_approval.REASON_DESTINATION_STATE_CHANGED,
+            )
+            if destination_error:
+                raise _BlockedError(destination_error)
             source_error = _staged_source_reason(
                 worktree,
                 root,
@@ -1955,6 +2331,23 @@ def approve_review(
                 return ReviewResult(
                     True, CANCELLED_STATUS, "", record, False
                 )
+            current_knowledge, config_error = _configured_knowledge_path(
+                worktree
+            )
+            if config_error or current_knowledge != record.knowledge_path:
+                raise _BlockedError(
+                    config_error
+                    or sensitivity_approval.REASON_KNOWLEDGE_PATH_CHANGED
+                )
+            destination_error = _destination_binding_reason(
+                worktree,
+                record.knowledge_path,
+                record.destination,
+                record.expected_destination_state,
+                sensitivity_approval.REASON_DESTINATION_STATE_CHANGED,
+            )
+            if destination_error:
+                raise _BlockedError(destination_error)
             source_error = _staged_source_reason(
                 worktree,
                 root,
@@ -2054,14 +2447,16 @@ def verify_approval_record(
 ) -> VerificationOutcome:
     """Verify a stored explicit approval against actual current state.
 
-    This re-reads and validates the actual staged source against the journal
-    record and bound digest, re-reads and verifies the stored candidate and
-    metadata under the private storage chain, and checks the recorded approval
-    binding against the caller's current source, candidate, destination and
-    expected destination state. It does not publish, consume the approval,
-    verify that a human reviewed anything, prove wording safe, or protect
-    against same-UID forgery. Publication must revalidate its own state and
-    record consumption; missing or changed source/candidate files and changed
+    This re-reads the configured knowledge path, observes the actual
+    destination state, re-reads and validates the actual staged source
+    against the journal record and bound digest, re-reads and verifies the
+    stored candidate and metadata under the private storage chain, and checks
+    the recorded approval binding against the caller's current source,
+    candidate, destination and expected destination state. It does not
+    publish, consume the approval, verify that a human reviewed anything,
+    prove wording safe, or protect against same-UID forgery. Publication must
+    revalidate its own state and record consumption; missing or changed
+    source/candidate/destination files, changed configuration and changed
     bindings are refused with fixed reasons.
     """
     if not _valid_proposal_id(proposal_id):
@@ -2095,14 +2490,33 @@ def verify_approval_record(
             if error or candidate is None:
                 raise _BlockedError(error or "candidate is unavailable")
             primitive = _primitive_for_record(record, candidate)
+            current_knowledge, config_error = _configured_knowledge_path(
+                worktree
+            )
+            if config_error or current_knowledge is None:
+                return VerificationOutcome(
+                    _BLOCKED,
+                    config_error or REASON_CONFIGURED_KNOWLEDGE_PATH,
+                )
             result = verify_approval(
                 record.review,
                 primitive,
                 current_source=current_source,
                 current_candidate=current_candidate,
+                current_knowledge_path=current_knowledge,
                 current_destination=current_destination,
                 current_destination_state=current_destination_state,
             )
+            if result.matched:
+                destination_error = _destination_binding_reason(
+                    worktree,
+                    record.knowledge_path,
+                    record.destination,
+                    record.expected_destination_state,
+                    sensitivity_approval.REASON_DESTINATION_STATE_CHANGED,
+                )
+                if destination_error:
+                    return VerificationOutcome(_BLOCKED, destination_error)
             source_error = _staged_source_reason(
                 worktree,
                 root,
@@ -2119,6 +2533,28 @@ def verify_approval_record(
                 state_identity,
                 state_data,
             )
+            if result.matched:
+                current_knowledge, config_error = _configured_knowledge_path(
+                    worktree
+                )
+                if (
+                    config_error
+                    or current_knowledge != record.knowledge_path
+                ):
+                    return VerificationOutcome(
+                        _BLOCKED,
+                        config_error
+                        or sensitivity_approval.REASON_KNOWLEDGE_PATH_CHANGED,
+                    )
+                destination_error = _destination_binding_reason(
+                    worktree,
+                    record.knowledge_path,
+                    record.destination,
+                    record.expected_destination_state,
+                    sensitivity_approval.REASON_DESTINATION_STATE_CHANGED,
+                )
+                if destination_error:
+                    return VerificationOutcome(_BLOCKED, destination_error)
             return result
     except _BlockedError as exc:
         return VerificationOutcome(_BLOCKED, str(exc))

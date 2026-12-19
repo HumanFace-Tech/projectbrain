@@ -9,8 +9,11 @@ What a proposal binds
 ---------------------
 
 A proposal pins an explicit source version (an opaque source identity and a
-lowercase SHA-256 digest), the exact candidate rewrite bytes, a destination
-identifier and the expected destination state. The destination state is
+lowercase SHA-256 digest), the exact candidate rewrite bytes, the configured
+knowledge directory, a canonical repository-relative destination path inside
+that directory and the expected destination state. The destination path is
+validated without rewriting or normalizing it: aliases, traversal, inbox,
+private, root and control paths are refused. The destination state is
 explicitly absent or present; a present state carries its exact digest and
 byte size, so an absent destination is never conflated with a present
 zero-byte destination. Every value is required. The candidate is kept as
@@ -21,8 +24,9 @@ exact wording. Operational views (:meth:`RewriteProposal.manifest` and
 
 An explicit review binds the same values and carries the boolean decision.
 Verification checks the record against the proposal and against the caller's
-current source, candidate, destination and destination state. A changed,
-missing or tampered binding is refused with a fixed content-free reason.
+current source, candidate, knowledge directory, destination and destination
+state. A changed, missing or tampered binding is refused with a fixed
+content-free reason.
 
 Review tuples are reusable deterministic values, not one-use capabilities.
 Verification does not consume or mutate a review, so repeated calls with the
@@ -49,6 +53,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 __all__ = [
@@ -60,6 +65,7 @@ __all__ = [
     "REASON_APPROVAL_CANDIDATE",
     "REASON_APPROVAL_DESTINATION",
     "REASON_APPROVAL_DESTINATION_STATE",
+    "REASON_APPROVAL_KNOWLEDGE_PATH",
     "REASON_APPROVAL_SOURCE",
     "REASON_CANDIDATE",
     "REASON_CANDIDATE_CHANGED",
@@ -67,11 +73,14 @@ __all__ = [
     "REASON_CURRENT_CANDIDATE",
     "REASON_CURRENT_DESTINATION",
     "REASON_CURRENT_DESTINATION_STATE",
+    "REASON_CURRENT_KNOWLEDGE_PATH",
     "REASON_CURRENT_SOURCE",
     "REASON_DESTINATION",
     "REASON_DESTINATION_CHANGED",
     "REASON_DESTINATION_STATE",
     "REASON_DESTINATION_STATE_CHANGED",
+    "REASON_KNOWLEDGE_PATH",
+    "REASON_KNOWLEDGE_PATH_CHANGED",
     "REASON_NOT_APPROVED",
     "REASON_PROPOSAL_INVALID",
     "REASON_PROPOSAL_TAMPERED",
@@ -105,6 +114,7 @@ REASON_SOURCE_DIGEST = "the source digest is invalid"
 REASON_CANDIDATE = "the candidate must be exact bytes"
 REASON_CANDIDATE_SIZE = "the candidate exceeds the size limit"
 REASON_DESTINATION = "the destination is invalid"
+REASON_KNOWLEDGE_PATH = "the knowledge path is invalid"
 REASON_DESTINATION_STATE = "the expected destination state is invalid"
 REASON_PROPOSAL_INVALID = "the rewrite proposal is invalid"
 REASON_PROPOSAL_TAMPERED = (
@@ -123,6 +133,9 @@ REASON_APPROVAL_DESTINATION = (
 REASON_APPROVAL_DESTINATION_STATE = (
     "the approval does not bind the expected destination state"
 )
+REASON_APPROVAL_KNOWLEDGE_PATH = (
+    "the approval does not bind the proposal knowledge path"
+)
 REASON_CURRENT_SOURCE = "the current source version is invalid"
 REASON_SOURCE_CHANGED = "the source version changed since approval"
 REASON_CURRENT_CANDIDATE = "the current candidate is invalid"
@@ -130,6 +143,8 @@ REASON_CANDIDATE_CHANGED = "the candidate bytes changed since approval"
 REASON_CURRENT_DESTINATION = "the current destination is invalid"
 REASON_DESTINATION_CHANGED = "the destination changed since approval"
 REASON_CURRENT_DESTINATION_STATE = "the current destination state is invalid"
+REASON_CURRENT_KNOWLEDGE_PATH = "the current knowledge path is invalid"
+REASON_KNOWLEDGE_PATH_CHANGED = "the knowledge path changed since approval"
 REASON_DESTINATION_STATE_CHANGED = (
     "the destination state changed since approval"
 )
@@ -142,6 +157,39 @@ _STATUS_BLOCKED = "blocked"
 
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_EXCLUDED_PARTS = frozenset({
+    ".git",
+    ".projectbrain-private",
+    "node_modules",
+    "dependencies",
+    "deps",
+    "vendor",
+    "third_party",
+    ".venv",
+    "venv",
+    "env",
+    "__pycache__",
+    "build",
+    "dist",
+    "out",
+    "public",
+    ".next",
+    ".cache",
+    "target",
+    "coverage",
+    ".tox",
+    "secrets",
+    ".secrets",
+    "credentials",
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    "inbox",
+})
+_RESERVED_KNOWLEDGE_PARTS = frozenset({"assets", "license"})
+_CONTROL_FILES = frozenset({"index.md", "schema.md", "curation-log.md"})
+_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
+_SECRET_NAMES = frozenset({"secrets.json", "secrets.toml", "secrets.yaml", "secrets.yml"})
 
 
 def _token_reason(value: object, reason: str) -> str:
@@ -149,6 +197,78 @@ def _token_reason(value: object, reason: str) -> str:
         return reason
     if not _TOKEN.fullmatch(value):
         return reason
+    return ""
+
+
+def _secret_component(value: str) -> bool:
+    lower = value.lower()
+    return (
+        lower.startswith((".env", "credentials", "id_rsa", "id_ed25519"))
+        or lower.endswith(_SECRET_SUFFIXES)
+        or lower in _SECRET_NAMES
+    )
+
+
+def _canonical_parts(value: object) -> tuple[str, ...] | None:
+    if not isinstance(value, str) or not value:
+        return None
+    if value != value.strip() or "\\" in value:
+        return None
+    if value.startswith("/") or (len(value) > 1 and value[1] == ":"):
+        return None
+    for character in value:
+        category = unicodedata.category(character)
+        if category in {"Cc", "Cf", "Cs", "Zl", "Zp"}:
+            return None
+    parts = tuple(value.split("/"))
+    if any(not part or part in {".", ".."} for part in parts):
+        return None
+    if any(part != part.strip() for part in parts):
+        return None
+    return parts
+
+
+def _knowledge_parts(value: object) -> tuple[str, ...] | None:
+    parts = _canonical_parts(value)
+    if parts is None:
+        return None
+    for part in parts:
+        folded = part.casefold()
+        if part.startswith("."):
+            return None
+        if folded in _EXCLUDED_PARTS or folded in _RESERVED_KNOWLEDGE_PARTS:
+            return None
+        if _secret_component(part):
+            return None
+    return parts
+
+
+def _knowledge_path_reason(value: object) -> str:
+    if _knowledge_parts(value) is None:
+        return REASON_KNOWLEDGE_PATH
+    return ""
+
+
+def _destination_reason(knowledge_path: object, destination: object) -> str:
+    knowledge = _knowledge_parts(knowledge_path)
+    if knowledge is None:
+        return REASON_KNOWLEDGE_PATH
+    parts = _canonical_parts(destination)
+    if parts is None:
+        return REASON_DESTINATION
+    if len(parts) <= len(knowledge) or parts[: len(knowledge)] != knowledge:
+        return REASON_DESTINATION
+    below = parts[len(knowledge):]
+    if not below[-1].endswith(".md"):
+        return REASON_DESTINATION
+    for part in parts:
+        folded = part.casefold()
+        if part.startswith("."):
+            return REASON_DESTINATION
+        if folded in _EXCLUDED_PARTS or _secret_component(part):
+            return REASON_DESTINATION
+    if len(below) == 1 and below[0].casefold() in _CONTROL_FILES:
+        return REASON_DESTINATION
     return ""
 
 
@@ -165,10 +285,6 @@ def _source_reason(source: object) -> str:
     if not isinstance(source, SourceVersion):
         return REASON_SOURCE_INVALID
     return _source_fields_reason(source.source_id, source.digest)
-
-
-def _destination_reason(destination: object) -> str:
-    return _token_reason(destination, REASON_DESTINATION)
 
 
 def _destination_state_reason(state: object) -> str:
@@ -256,6 +372,7 @@ class RewriteProposal:
     """
 
     source: SourceVersion
+    knowledge_path: str
     destination: str
     expected_destination_state: DestinationState
     candidate: bytes = field(repr=False)
@@ -267,7 +384,8 @@ class RewriteProposal:
         if reason:
             raise ValueError(reason)
         reason = (
-            _destination_reason(self.destination)
+            _knowledge_path_reason(self.knowledge_path)
+            or _destination_reason(self.knowledge_path, self.destination)
             or _destination_state_reason(self.expected_destination_state)
             or _candidate_reason(self.candidate)
         )
@@ -293,6 +411,7 @@ class RewriteProposal:
     def manifest(self) -> dict[str, object]:
         return {
             "source": self.source.manifest(),
+            "knowledge_path": self.knowledge_path,
             "destination": self.destination,
             "expected_destination_state": (
                 self.expected_destination_state.manifest()
@@ -316,6 +435,7 @@ class RewriteReview:
 
     approved: bool
     source: SourceVersion
+    knowledge_path: str
     destination: str
     expected_destination_state: DestinationState
     candidate_digest: str
@@ -333,6 +453,7 @@ class RewriteReview:
         return {
             "approved": self.approved,
             "source": self.source.manifest(),
+            "knowledge_path": self.knowledge_path,
             "destination": self.destination,
             "expected_destination_state": (
                 self.expected_destination_state.manifest()
@@ -483,6 +604,7 @@ def propose_rewrite(
     source_id: str,
     source_digest: str,
     candidate: bytes,
+    knowledge_path: str,
     destination: str,
     expected_destination_state: DestinationState,
 ) -> ProposalOutcome:
@@ -495,13 +617,15 @@ def propose_rewrite(
     reason = (
         _source_fields_reason(source_id, source_digest)
         or _candidate_reason(candidate)
-        or _destination_reason(destination)
+        or _knowledge_path_reason(knowledge_path)
+        or _destination_reason(knowledge_path, destination)
         or _destination_state_reason(expected_destination_state)
     )
     if reason:
         return _proposal_blocked(reason)
     proposal = RewriteProposal(
         source=SourceVersion(source_id, source_digest),
+        knowledge_path=knowledge_path,
         destination=destination,
         expected_destination_state=expected_destination_state,
         candidate=candidate,
@@ -514,7 +638,8 @@ def _proposal_reason(proposal: object) -> str:
         return REASON_PROPOSAL_INVALID
     reason = (
         _source_reason(proposal.source)
-        or _destination_reason(proposal.destination)
+        or _knowledge_path_reason(proposal.knowledge_path)
+        or _destination_reason(proposal.knowledge_path, proposal.destination)
         or _destination_state_reason(proposal.expected_destination_state)
         or _candidate_reason(proposal.candidate)
     )
@@ -543,7 +668,8 @@ def _review_reason(review: object) -> str:
         return REASON_REVIEW_DECISION
     if (
         _source_reason(review.source)
-        or _destination_reason(review.destination)
+        or _knowledge_path_reason(review.knowledge_path)
+        or _destination_reason(review.knowledge_path, review.destination)
         or _destination_state_reason(review.expected_destination_state)
     ):
         return REASON_REVIEW_INVALID
@@ -584,6 +710,7 @@ def review_proposal(
     review = RewriteReview(
         approved=approved,
         source=proposal.source,
+        knowledge_path=proposal.knowledge_path,
         destination=proposal.destination,
         expected_destination_state=proposal.expected_destination_state,
         candidate_digest=proposal.candidate_digest,
@@ -613,6 +740,7 @@ def verify_approval(
     *,
     current_source: SourceVersion,
     current_candidate: bytes,
+    current_knowledge_path: str,
     current_destination: str,
     current_destination_state: DestinationState,
 ) -> VerificationOutcome:
@@ -620,7 +748,8 @@ def verify_approval(
 
     A matched result means only that the explicit approval record binds the
     exact proposal and that the caller's current source, candidate,
-    destination and destination state still equal that binding. It does not
+    knowledge directory, destination and destination state still equal that
+    binding. It does not
     verify safety, generic or name-free wording, or that publication occurred.
     Verification is deterministic and reusable and never consumes the review:
     repeated calls return the same result, and a destination that changes and
@@ -644,6 +773,8 @@ def verify_approval(
         or review.candidate_size != proposal.candidate_size
     ):
         return _verification_blocked(REASON_APPROVAL_CANDIDATE)
+    if review.knowledge_path != proposal.knowledge_path:
+        return _verification_blocked(REASON_APPROVAL_KNOWLEDGE_PATH)
     if review.destination != proposal.destination:
         return _verification_blocked(REASON_APPROVAL_DESTINATION)
     if not _same_state(
@@ -663,7 +794,11 @@ def verify_approval(
     if current_candidate != proposal.candidate:
         return _verification_blocked(REASON_CANDIDATE_CHANGED)
 
-    if _destination_reason(current_destination):
+    if _knowledge_path_reason(current_knowledge_path):
+        return _verification_blocked(REASON_CURRENT_KNOWLEDGE_PATH)
+    if current_knowledge_path != review.knowledge_path:
+        return _verification_blocked(REASON_KNOWLEDGE_PATH_CHANGED)
+    if _destination_reason(current_knowledge_path, current_destination):
         return _verification_blocked(REASON_CURRENT_DESTINATION)
     if current_destination != review.destination:
         return _verification_blocked(REASON_DESTINATION_CHANGED)

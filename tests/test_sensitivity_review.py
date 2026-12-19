@@ -7,6 +7,7 @@ archive transition is used, and existing raw inbox inputs are never deleted.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import errno
 import fcntl
 import hashlib
@@ -34,12 +35,15 @@ from projectbrain.ingestion import (
     classify_inbox,
     stage_raw_input,
 )
-from projectbrain.repository import Config, initialize
+from projectbrain.repository import Config, initialize, save_config
 from projectbrain.sensitivity_approval import (
     REASON_CANDIDATE_CHANGED,
     REASON_CANDIDATE_SIZE,
+    REASON_CURRENT_DESTINATION,
+    REASON_DESTINATION,
     REASON_DESTINATION_CHANGED,
     REASON_DESTINATION_STATE_CHANGED,
+    REASON_KNOWLEDGE_PATH_CHANGED,
     REASON_NOT_APPROVED,
     REASON_REVIEW_DECISION,
     REASON_SOURCE_CHANGED,
@@ -52,9 +56,12 @@ from projectbrain.sensitivity_review import (
     PRIVATE_REVIEW_DIR,
     PRIVATE_REVIEW_LOCK,
     PRIVATE_REVIEW_STATE,
+    REASON_CONFIGURED_KNOWLEDGE_PATH,
+    REASON_DESTINATION_MISMATCH,
     REASON_DIRECTORY_SYNC_REQUIRED,
     REASON_INTERACTIVE_APPROVAL_REQUIRED,
     REASON_RECOVERY_REQUIRED,
+    REASON_STATE_MIGRATION,
     RECOVERY_REQUIRED_STATUS,
     approve_review,
     candidate_preview,
@@ -72,8 +79,9 @@ RAW_SENTINEL = "SYNTHETIC-RAW-SOURCE-SENTINEL"
 RAW_TEXT = f"{RAW_SENTINEL} raw private meeting notes\n"
 CANDIDATE = f"# Generic consequence\n\n{SENTINEL} approved wording.\n".encode()
 ABSENT = DestinationState.absent()
+PRESENT_BYTES = b"existing shelf bytes\n"
 PRESENT = DestinationState.present(
-    hashlib.sha256(b"existing shelf bytes\n").hexdigest(), 21
+    hashlib.sha256(PRESENT_BYTES).hexdigest(), len(PRESENT_BYTES)
 )
 
 
@@ -144,7 +152,7 @@ class ReviewCase(unittest.TestCase):
         item,
         candidate: bytes = CANDIDATE,
         *,
-        destination: str = "shared-shelf",
+        destination: str = "knowledge/concepts/shared.md",
         state: DestinationState = ABSENT,
     ) -> sensitivity_review.ReviewResult:
         return propose_review(
@@ -312,8 +320,13 @@ class ProposalTests(ReviewCase):
             changed_candidate,
         )
 
-        changed_destination = self.propose(item, destination="other-shelf")
-        changed_state = self.propose(item, state=PRESENT)
+        changed_destination = self.propose(item, destination="knowledge/concepts/other.md")
+        self.write_bytes("knowledge/concepts/present.md", PRESENT_BYTES)
+        changed_state = self.propose(
+            item,
+            destination="knowledge/concepts/present.md",
+            state=PRESENT,
+        )
         ids = {
             first.proposal_id,
             second.proposal_id,
@@ -336,15 +349,15 @@ class ProposalTests(ReviewCase):
     ) -> None:
         _source, item, _staged = self.make_source()
         invalid_cases = (
-            ("", item.digest, CANDIDATE, "shared-shelf", ABSENT),
-            (item.input_id, "0" * 64, CANDIDATE, "shared-shelf", ABSENT),
-            (item.input_id, item.digest, "text", "shared-shelf", ABSENT),
+            ("", item.digest, CANDIDATE, "knowledge/concepts/shared.md", ABSENT),
+            (item.input_id, "0" * 64, CANDIDATE, "knowledge/concepts/shared.md", ABSENT),
+            (item.input_id, item.digest, "text", "knowledge/concepts/shared.md", ABSENT),
             (item.input_id, item.digest, CANDIDATE, "bad destination", ABSENT),
             (
                 item.input_id,
                 item.digest,
                 CANDIDATE,
-                "shared-shelf",
+                "knowledge/concepts/shared.md",
                 DestinationState.present("bad", 1),
             ),
         )
@@ -376,12 +389,346 @@ class ProposalTests(ReviewCase):
             "raw-unstaged",
             "1" * 64,
             CANDIDATE,
-            destination="shared-shelf",
+            destination="knowledge/concepts/shared.md",
             expected_destination_state=ABSENT,
         )
         self.assertFalse(unstaged.ok)
         self.assertEqual(unstaged.reason, "source version is not journaled")
         self.assertFalse((self.root / PRIVATE_REVIEW_DIR).exists())
+
+    def test_destination_path_validation_rejects_unsafe_paths_and_aliases(
+        self,
+    ) -> None:
+        _source, item, _staged = self.make_source()
+        invalid = (
+            "shared-shelf",
+            "knowledge",
+            "knowledge/",
+            "knowledge/generic",
+            "knowledge/generic.txt",
+            "knowledge/generic.MD",
+            "other/generic.md",
+            "/knowledge/generic.md",
+            "../knowledge/generic.md",
+            "knowledge/../generic.md",
+            "knowledge/./generic.md",
+            "knowledge//generic.md",
+            "knowledge/concepts/../../generic.md",
+            "knowledge\\concepts\\generic.md",
+            " knowledge/generic.md",
+            "knowledge/generic.md ",
+            "knowledge/ generic.md",
+            "knowledge/generic.md/",
+            "knowledge/inbox/generic.md",
+            "knowledge/Inbox/generic.md",
+            "knowledge/.projectbrain-private/generic.md",
+            "knowledge/.hidden/generic.md",
+            "knowledge/secrets/generic.md",
+            "knowledge/index.md",
+            "knowledge/SCHEMA.md",
+            "knowledge/curation-log.md",
+            "knowledge/INDEX.md",
+            "knowledge/generic.md\x00",
+            "knowledge/generic\x1b.md",
+            "knowledge/generic\u202e.md",
+        )
+        for destination in invalid:
+            with self.subTest(destination=destination):
+                result = self.propose(item, destination=destination)
+                self.assertFalse(result.ok)
+                self.assertEqual(result.reason, REASON_DESTINATION)
+                self.assert_content_free(result)
+        self.assertFalse((self.root / PRIVATE_REVIEW_DIR).exists())
+        self.assertEqual(
+            (self.root / "knowledge/index.md").is_file(), True
+        )
+
+    def test_exact_destination_and_knowledge_path_are_preserved_content_free(
+        self,
+    ) -> None:
+        _source, item, _staged = self.make_source()
+        exact = "knowledge/New Folder/Caf\u00e9 Name.md"
+        result = self.propose(item, destination=exact)
+        self.assertTrue(result.ok, result.manifest())
+        assert result.proposal is not None
+        self.assertEqual(result.proposal.knowledge_path, "knowledge")
+        self.assertEqual(result.proposal.destination, exact)
+        manifest = result.manifest()
+        self.assertEqual(manifest["knowledge_path"], "knowledge")
+        self.assertEqual(manifest["destination"], exact)
+        self.assert_content_free(result)
+        state = json.loads(
+            (self.root / PRIVATE_REVIEW_STATE).read_text(encoding="utf-8")
+        )
+        self.assertEqual(state["version"], 2)
+        self.assertEqual(state["records"][0]["knowledge_path"], "knowledge")
+        self.assertEqual(state["records"][0]["destination"], exact)
+        self.assert_state_content_free()
+        rendered = render_approval_binding(result.proposal)
+        self.assertIn("knowledge_path: knowledge", rendered)
+        self.assertIn(
+            "destination: "
+            + render_candidate_preview(exact.encode("utf-8")),
+            rendered,
+        )
+        self.assertNotIn(SENTINEL, rendered)
+        self.assertNotIn(RAW_SENTINEL, rendered)
+        alias = self.propose(
+            item, destination="knowledge/New Folder/caf\u00e9 name.md"
+        )
+        self.assertTrue(alias.ok, alias.manifest())
+        self.assertNotEqual(alias.proposal_id, result.proposal_id)
+
+    def test_symlink_parent_hardlink_and_knowledge_aliases_are_refused(
+        self,
+    ) -> None:
+        _source, item, _staged = self.make_source()
+        self.write_bytes("elsewhere/target.md", PRESENT_BYTES)
+        (self.root / "knowledge/concepts").mkdir(parents=True)
+        link = self.root / "knowledge/concepts/link.md"
+        link.symlink_to("../../elsewhere/target.md")
+        final_link = self.propose(
+            item, destination="knowledge/concepts/link.md"
+        )
+        self.assertFalse(final_link.ok)
+        self.assertIn("symlink", final_link.reason)
+        self.assertFalse((self.root / PRIVATE_REVIEW_DIR).exists())
+        link.unlink()
+
+        parent_link = self.root / "knowledge/linkdir"
+        parent_link.symlink_to("../elsewhere", target_is_directory=True)
+        via_parent = self.propose(
+            item, destination="knowledge/linkdir/target.md"
+        )
+        self.assertFalse(via_parent.ok)
+        self.assertIn("symlink", via_parent.reason)
+        self.assertFalse((self.root / PRIVATE_REVIEW_DIR).exists())
+        parent_link.unlink()
+
+        self.write_bytes("knowledge/concepts/original.md", PRESENT_BYTES)
+        os.link(
+            self.root / "knowledge/concepts/original.md",
+            self.root / "knowledge/concepts/hard.md",
+        )
+        hard = self.propose(
+            item,
+            destination="knowledge/concepts/hard.md",
+            state=PRESENT,
+        )
+        self.assertFalse(hard.ok)
+        self.assertIn("hard link alias", hard.reason)
+        self.assertFalse((self.root / PRIVATE_REVIEW_DIR).exists())
+
+        real_knowledge = self.root / "knowledge-real"
+        (self.root / "knowledge").rename(real_knowledge)
+        (self.root / "knowledge").symlink_to(
+            real_knowledge.name, target_is_directory=True
+        )
+        symlinked_knowledge = self.propose(item)
+        self.assertFalse(symlinked_knowledge.ok)
+        self.assertEqual(
+            symlinked_knowledge.reason, REASON_CONFIGURED_KNOWLEDGE_PATH
+        )
+        self.assertFalse((self.root / PRIVATE_REVIEW_DIR).exists())
+
+    def test_on_disk_entry_names_reject_case_and_normalization_aliases(
+        self,
+    ) -> None:
+        _source, item, _staged = self.make_source()
+        self.write_bytes("knowledge/Concepts/Case.md", PRESENT_BYTES)
+        self.write_bytes(
+            "knowledge/Concepts/Cafe\u0301.md", PRESENT_BYTES
+        )
+        real_scandir = os.scandir
+
+        class Entry:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+        class FakeScandir:
+            def __init__(self, names: list[str]) -> None:
+                self._names = names
+
+            def __enter__(self) -> object:
+                return iter([Entry(name) for name in self._names])
+
+            def __exit__(self, *_exc: object) -> bool:
+                return False
+
+        def variant_scandir(fd: int):
+            with real_scandir(fd) as entries:
+                names = [entry.name for entry in entries]
+            names = [
+                "case.md" if name == "Case.md" else name for name in names
+            ]
+            names = [
+                "Caf\u00e9.md" if name == "Cafe\u0301.md" else name
+                for name in names
+            ]
+            return FakeScandir(names)
+
+        with patch.object(
+            sensitivity_review.os, "scandir", side_effect=variant_scandir
+        ):
+            case_alias = self.propose(
+                item,
+                destination="knowledge/Concepts/Case.md",
+                state=PRESENT,
+            )
+            normalization_alias = self.propose(
+                item,
+                destination="knowledge/Concepts/Cafe\u0301.md",
+                state=PRESENT,
+            )
+        self.assertFalse(case_alias.ok)
+        self.assertIn("alias", case_alias.reason)
+        self.assertFalse(normalization_alias.ok)
+        self.assertIn("alias", normalization_alias.reason)
+        self.assertFalse((self.root / PRIVATE_REVIEW_DIR).exists())
+
+        exact = self.propose(
+            item,
+            destination="knowledge/Concepts/Case.md",
+            state=PRESENT,
+        )
+        self.assertTrue(exact.ok, exact.manifest())
+
+    def test_unverifiable_entry_names_fail_closed(self) -> None:
+        _source, item, _staged = self.make_source()
+        self.write_bytes("knowledge/Concepts/Target.md", PRESENT_BYTES)
+        with patch.object(
+            sensitivity_review.os,
+            "scandir",
+            side_effect=OSError("unsupported entry names"),
+        ):
+            blocked = self.propose(
+                item,
+                destination="knowledge/Concepts/Target.md",
+                state=PRESENT,
+            )
+        self.assertFalse(blocked.ok)
+        self.assertEqual(
+            blocked.reason, "destination path entry names cannot be verified"
+        )
+        self.assertNotIn("unsupported entry names", repr(blocked))
+        self.assertFalse((self.root / PRIVATE_REVIEW_DIR).exists())
+
+    def test_configured_knowledge_path_oserror_is_fixed_blocked(self) -> None:
+        _source, item, _staged = self.make_source()
+        with patch.object(
+            sensitivity_review,
+            "load_config",
+            side_effect=OSError("permission denied"),
+        ):
+            blocked = self.propose(item)
+        self.assertFalse(blocked.ok)
+        self.assertEqual(blocked.reason, REASON_CONFIGURED_KNOWLEDGE_PATH)
+        self.assertNotIn("permission denied", repr(blocked))
+        self.assertFalse((self.root / PRIVATE_REVIEW_DIR).exists())
+
+    def test_proposal_rechecks_config_and_destination_after_candidate_storage(
+        self,
+    ) -> None:
+        _source, item, _staged = self.make_source()
+        real_store = sensitivity_review._store_candidate
+
+        def store_then_change_config(*args: object, **kwargs: object):
+            result = real_store(*args, **kwargs)
+            if result[0] == "":
+                (self.root / "shelves").mkdir(exist_ok=True)
+                save_config(self.root, Config(knowledge_path="shelves"))
+            return result
+
+        with patch.object(
+            sensitivity_review,
+            "_store_candidate",
+            side_effect=store_then_change_config,
+        ):
+            config_changed = self.propose(item)
+        self.assertFalse(config_changed.ok)
+        self.assertEqual(
+            config_changed.reason, REASON_KNOWLEDGE_PATH_CHANGED
+        )
+        state_path = self.root / PRIVATE_REVIEW_STATE
+        self.assertFalse(state_path.exists())
+        candidate_files = list(
+            (self.root / PRIVATE_REVIEW_CANDIDATES_DIR).iterdir()
+        )
+        self.assertEqual(len(candidate_files), 1)
+        self.assertEqual(candidate_files[0].read_bytes(), CANDIDATE)
+        save_config(self.root, Config(knowledge_path="knowledge"))
+
+        _source2, item2, _staged2 = self.make_source(
+            "knowledge/inbox/storage.txt", "storage raw\n"
+        )
+
+        def store_then_create_destination(
+            *args: object, **kwargs: object
+        ):
+            result = real_store(*args, **kwargs)
+            if result[0] == "":
+                self.write_bytes(
+                    "knowledge/concepts/shared.md", PRESENT_BYTES
+                )
+            return result
+
+        with patch.object(
+            sensitivity_review,
+            "_store_candidate",
+            side_effect=store_then_create_destination,
+        ):
+            destination_changed = self.propose(
+                item2, destination="knowledge/concepts/shared.md"
+            )
+        self.assertFalse(destination_changed.ok)
+        self.assertEqual(
+            destination_changed.reason, REASON_DESTINATION_MISMATCH
+        )
+        self.assertFalse(state_path.exists())
+
+    def test_approval_binding_escapes_paths_ascii_injectively(self) -> None:
+        _source, item, _staged = self.make_source()
+        nfc = "knowledge/Concepts/Caf\u00e9.md"
+        nfd = "knowledge/Concepts/Cafe\u0301.md"
+        nfc_result = self.propose(item, destination=nfc)
+        nfd_result = self.propose(item, destination=nfd)
+        self.assertTrue(nfc_result.ok, nfc_result.manifest())
+        self.assertTrue(nfd_result.ok, nfd_result.manifest())
+        assert nfc_result.proposal is not None
+        assert nfd_result.proposal is not None
+        self.assertNotEqual(nfc_result.proposal_id, nfd_result.proposal_id)
+        nfc_binding = render_approval_binding(nfc_result.proposal)
+        nfd_binding = render_approval_binding(nfd_result.proposal)
+        self.assertTrue(nfc_binding.isascii())
+        self.assertTrue(nfd_binding.isascii())
+        self.assertIn("destination: knowledge/Concepts/Caf\\u00e9.md", nfc_binding)
+        self.assertIn("destination: knowledge/Concepts/Cafe\\u0301.md", nfd_binding)
+        self.assertNotEqual(nfc_binding, nfd_binding)
+
+        literal = dataclasses.replace(
+            nfc_result.proposal,
+            knowledge_path="knowledge\\Concepts",
+            destination="knowledge/Concepts/Caf\\u00e9.md",
+        )
+        literal_binding = render_approval_binding(literal)
+        self.assertTrue(literal_binding.isascii())
+        expected_knowledge = render_candidate_preview(
+            literal.knowledge_path.encode("utf-8")
+        )
+        expected_destination = render_candidate_preview(
+            literal.destination.encode("utf-8")
+        )
+        encoded_unicode = render_candidate_preview(
+            nfc.encode("utf-8")
+        )
+        self.assertIn(
+            f"knowledge_path: {expected_knowledge}", literal_binding
+        )
+        self.assertIn(
+            f"destination: {expected_destination}", literal_binding
+        )
+        self.assertNotEqual(expected_destination, encoded_unicode)
+        self.assertIn("\\\\", expected_destination)
 
     def test_staged_source_must_remain_private_and_exact(self) -> None:
         _source, item, staged = self.make_source()
@@ -614,7 +961,7 @@ class DecisionTests(ReviewCase):
             proposed.proposal_id,
             current_source=SourceVersion(item.input_id, item.digest),
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=ABSENT,
         )
         self.assertFalse(unreviewed.ok)
@@ -626,7 +973,7 @@ class DecisionTests(ReviewCase):
             proposed.proposal_id,
             current_source=source,
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=ABSENT,
         )
         self.assertTrue(matched.matched, matched.reason)
@@ -645,7 +992,7 @@ class DecisionTests(ReviewCase):
                 REASON_CANDIDATE_CHANGED,
             ),
             (
-                {"current_destination": "other-shelf"},
+                {"current_destination": "knowledge/concepts/other.md"},
                 REASON_DESTINATION_CHANGED,
             ),
             (
@@ -658,7 +1005,7 @@ class DecisionTests(ReviewCase):
                 kwargs: dict[str, object] = {
                     "current_source": source,
                     "current_candidate": CANDIDATE,
-                    "current_destination": "shared-shelf",
+                    "current_destination": "knowledge/concepts/shared.md",
                     "current_destination_state": ABSENT,
                 }
                 kwargs.update(overrides)
@@ -671,6 +1018,7 @@ class DecisionTests(ReviewCase):
                 self.assertEqual(outcome.reason, reason)
                 self.assert_content_free(outcome)
 
+        self.write_bytes("knowledge/concepts/shared.md", PRESENT_BYTES)
         present_proposal = self.propose(item, state=PRESENT)
         assert present_proposal.proposal_id is not None
         self.approve(present_proposal.proposal_id)
@@ -680,7 +1028,7 @@ class DecisionTests(ReviewCase):
                 present_proposal.proposal_id,
                 current_source=source,
                 current_candidate=CANDIDATE,
-                current_destination="shared-shelf",
+                current_destination="knowledge/concepts/shared.md",
                 current_destination_state=PRESENT,
             ).matched
         )
@@ -693,11 +1041,290 @@ class DecisionTests(ReviewCase):
                 present_proposal.proposal_id,
                 current_source=source,
                 current_candidate=CANDIDATE,
-                current_destination="shared-shelf",
+                current_destination="knowledge/concepts/shared.md",
                 current_destination_state=empty_present,
             ).reason,
             REASON_DESTINATION_STATE_CHANGED,
         )
+
+    def test_actual_destination_absent_and_present_states_are_verified(
+        self,
+    ) -> None:
+        _source, item, _staged = self.make_source()
+        destination = "knowledge/concepts/generic.md"
+        missing = self.propose(
+            item, destination=destination, state=PRESENT
+        )
+        self.assertFalse(missing.ok)
+        self.assertEqual(missing.reason, REASON_DESTINATION_MISMATCH)
+        self.assertFalse((self.root / PRIVATE_REVIEW_DIR).exists())
+
+        self.write_bytes(destination, PRESENT_BYTES)
+        wrong_absent = self.propose(
+            item, destination=destination, state=ABSENT
+        )
+        self.assertFalse(wrong_absent.ok)
+        self.assertEqual(wrong_absent.reason, REASON_DESTINATION_MISMATCH)
+        wrong_digest = DestinationState.present(
+            hashlib.sha256(b"different bytes!!\n").hexdigest(),
+            len(PRESENT_BYTES),
+        )
+        mismatch = self.propose(
+            item, destination=destination, state=wrong_digest
+        )
+        self.assertFalse(mismatch.ok)
+        self.assertEqual(mismatch.reason, REASON_DESTINATION_MISMATCH)
+
+        matching = self.propose(
+            item, destination=destination, state=PRESENT
+        )
+        self.assertTrue(matching.ok, matching.manifest())
+        assert matching.proposal_id is not None
+        state = json.loads(
+            (self.root / PRIVATE_REVIEW_STATE).read_text(encoding="utf-8")
+        )
+        record = next(
+            entry
+            for entry in state["records"]
+            if entry["proposal_id"] == matching.proposal_id
+        )
+        self.assertIsNone(record["review"])
+
+        self.write_bytes(destination, b"changed destination content\n")
+        repeated = self.propose(
+            item, destination=destination, state=PRESENT
+        )
+        self.assertFalse(repeated.ok)
+        self.assertEqual(repeated.reason, REASON_DESTINATION_MISMATCH)
+        changed_before_approval = self.attempt_approve(matching.proposal_id)
+        self.assertFalse(changed_before_approval.ok)
+        self.assertEqual(
+            changed_before_approval.reason,
+            REASON_DESTINATION_STATE_CHANGED,
+        )
+        state = json.loads(
+            (self.root / PRIVATE_REVIEW_STATE).read_text(encoding="utf-8")
+        )
+        record = next(
+            entry
+            for entry in state["records"]
+            if entry["proposal_id"] == matching.proposal_id
+        )
+        self.assertIsNone(record["review"])
+
+        self.write_bytes(destination, PRESENT_BYTES)
+        approved = self.attempt_approve(matching.proposal_id)
+        self.assertTrue(approved.ok, approved.manifest())
+        source = SourceVersion(item.input_id, item.digest)
+        matched = verify_approval_record(
+            self.root,
+            matching.proposal_id,
+            current_source=source,
+            current_candidate=CANDIDATE,
+            current_destination=destination,
+            current_destination_state=PRESENT,
+        )
+        self.assertTrue(matched.matched, matched.reason)
+        self.write_bytes(destination, b"changed after approval\n")
+        stale = verify_approval_record(
+            self.root,
+            matching.proposal_id,
+            current_source=source,
+            current_candidate=CANDIDATE,
+            current_destination=destination,
+            current_destination_state=PRESENT,
+        )
+        self.assertFalse(stale.ok)
+        self.assertEqual(
+            stale.reason, REASON_DESTINATION_STATE_CHANGED
+        )
+        self.write_bytes(destination, PRESENT_BYTES)
+        self.assertTrue(
+            verify_approval_record(
+                self.root,
+                matching.proposal_id,
+                current_source=source,
+                current_candidate=CANDIDATE,
+                current_destination=destination,
+                current_destination_state=PRESENT,
+            ).matched
+        )
+
+        empty_destination = "knowledge/concepts/empty.md"
+        self.write_bytes(empty_destination, b"")
+        empty_state = DestinationState.present(
+            hashlib.sha256(b"").hexdigest(), 0
+        )
+        empty_absent = self.propose(
+            item, destination=empty_destination, state=ABSENT
+        )
+        self.assertFalse(empty_absent.ok)
+        self.assertEqual(
+            empty_absent.reason, REASON_DESTINATION_MISMATCH
+        )
+        empty_present = self.propose(
+            item, destination=empty_destination, state=empty_state
+        )
+        self.assertTrue(empty_present.ok, empty_present.manifest())
+
+    def test_configured_knowledge_path_changes_invalidate_binding(self) -> None:
+        _source, item, _staged = self.make_source()
+        proposed = self.propose(item)
+        assert proposed.proposal_id is not None
+        self.approve(proposed.proposal_id)
+        source = SourceVersion(item.input_id, item.digest)
+        current = {
+            "current_source": source,
+            "current_candidate": CANDIDATE,
+            "current_destination": "knowledge/concepts/shared.md",
+            "current_destination_state": ABSENT,
+        }
+        self.assertTrue(
+            verify_approval_record(
+                self.root, proposed.proposal_id, **current
+            ).matched
+        )
+        save_config(self.root, Config(knowledge_path="shelves"))
+        (self.root / "shelves").mkdir()
+        changed = verify_approval_record(
+            self.root, proposed.proposal_id, **current
+        )
+        self.assertFalse(changed.ok)
+        self.assertEqual(changed.reason, REASON_KNOWLEDGE_PATH_CHANGED)
+        stale_approve = self.attempt_approve(proposed.proposal_id)
+        self.assertFalse(stale_approve.ok)
+        self.assertEqual(
+            stale_approve.reason, REASON_KNOWLEDGE_PATH_CHANGED
+        )
+        outside = self.propose(item)
+        self.assertFalse(outside.ok)
+        self.assertEqual(outside.reason, REASON_DESTINATION)
+
+        bindings = str(item.input_id), str(item.digest), CANDIDATE
+        new_valid = propose_review(
+            self.root,
+            bindings[0],
+            bindings[1],
+            bindings[2],
+            destination="shelves/concepts/generic.md",
+            expected_destination_state=ABSENT,
+        )
+        self.assertTrue(new_valid.ok, new_valid.manifest())
+        assert new_valid.proposal is not None
+        self.assertEqual(new_valid.proposal.knowledge_path, "shelves")
+        self.assertNotEqual(new_valid.proposal_id, proposed.proposal_id)
+        self.assertFalse(new_valid.manifest()["published"])
+        self.assert_content_free(new_valid)
+
+        save_config(self.root, Config(knowledge_path="knowledge"))
+        restored = verify_approval_record(
+            self.root, proposed.proposal_id, **current
+        )
+        self.assertTrue(restored.matched, restored.reason)
+        new_stale = self.attempt_approve(new_valid.proposal.proposal_id)
+        self.assertFalse(new_stale.ok)
+        self.assertEqual(
+            new_stale.reason, REASON_KNOWLEDGE_PATH_CHANGED
+        )
+
+    def test_verify_approval_observes_actual_destination_and_refuses_alias(
+        self,
+    ) -> None:
+        _source, item, _staged = self.make_source()
+        proposed = self.propose(item)
+        assert proposed.proposal_id is not None
+        self.approve(proposed.proposal_id)
+        source = SourceVersion(item.input_id, item.digest)
+        destination = "knowledge/concepts/shared.md"
+        self.write_bytes(destination, PRESENT_BYTES)
+        actual_changed = verify_approval_record(
+            self.root,
+            proposed.proposal_id,
+            current_source=source,
+            current_candidate=CANDIDATE,
+            current_destination=destination,
+            current_destination_state=ABSENT,
+        )
+        self.assertFalse(actual_changed.ok)
+        self.assertEqual(
+            actual_changed.reason, REASON_DESTINATION_STATE_CHANGED
+        )
+        alias = verify_approval_record(
+            self.root,
+            proposed.proposal_id,
+            current_source=source,
+            current_candidate=CANDIDATE,
+            current_destination="knowledge/../" + destination,
+            current_destination_state=ABSENT,
+        )
+        self.assertFalse(alias.ok)
+        self.assertEqual(alias.reason, REASON_CURRENT_DESTINATION)
+
+        (self.root / destination).unlink()
+        (self.root / destination).symlink_to("other.md")
+        symlinked = verify_approval_record(
+            self.root,
+            proposed.proposal_id,
+            current_source=source,
+            current_candidate=CANDIDATE,
+            current_destination=destination,
+            current_destination_state=ABSENT,
+        )
+        self.assertFalse(symlinked.ok)
+        self.assertIn("symlink", symlinked.reason)
+        self.assert_content_free(symlinked)
+
+    def test_approve_rechecks_config_and_destination_after_confirm(
+        self,
+    ) -> None:
+        _source, item, _staged = self.make_source()
+        proposed = self.propose(item)
+        assert proposed.proposal_id is not None
+        state_path = self.root / PRIVATE_REVIEW_STATE
+
+        def change_config(_proposal, _candidate) -> bool:
+            (self.root / "shelves").mkdir(exist_ok=True)
+            save_config(self.root, Config(knowledge_path="shelves"))
+            return True
+
+        config_changed = approve_review(
+            self.root, proposed.proposal_id, confirm=change_config
+        )
+        self.assertFalse(config_changed.ok)
+        self.assertEqual(
+            config_changed.reason, REASON_KNOWLEDGE_PATH_CHANGED
+        )
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        record = next(
+            entry
+            for entry in state["records"]
+            if entry["proposal_id"] == proposed.proposal_id
+        )
+        self.assertIsNone(record["review"])
+        save_config(self.root, Config(knowledge_path="knowledge"))
+
+        def change_destination(_proposal, _candidate) -> bool:
+            self.write_bytes(
+                "knowledge/concepts/shared.md", PRESENT_BYTES
+            )
+            return True
+
+        destination_changed = approve_review(
+            self.root, proposed.proposal_id, confirm=change_destination
+        )
+        self.assertFalse(destination_changed.ok)
+        self.assertEqual(
+            destination_changed.reason,
+            REASON_DESTINATION_STATE_CHANGED,
+        )
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        record = next(
+            entry
+            for entry in state["records"]
+            if entry["proposal_id"] == proposed.proposal_id
+        )
+        self.assertIsNone(record["review"])
+        self.assert_content_free(destination_changed)
 
     def test_tampered_candidate_state_and_missing_source_fail_closed(
         self,
@@ -715,7 +1342,7 @@ class DecisionTests(ReviewCase):
             proposed.proposal_id,
             current_source=SourceVersion(item.input_id, item.digest),
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=ABSENT,
         )
         self.assertFalse(tampered_candidate.ok)
@@ -734,7 +1361,7 @@ class DecisionTests(ReviewCase):
         state_path = self.root / PRIVATE_REVIEW_STATE
         original_state = state_path.read_bytes()
         state = json.loads(original_state.decode("utf-8"))
-        state["records"][0]["review"]["destination"] = "other-shelf"
+        state["records"][0]["review"]["destination"] = "knowledge/concepts/other.md"
         state_path.write_text(
             json.dumps(state, sort_keys=True) + "\n", encoding="utf-8"
         )
@@ -780,7 +1407,7 @@ class DecisionTests(ReviewCase):
             proposed.proposal_id,
             current_source=source,
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=ABSENT,
         )
         self.assertTrue(matched.matched, matched.reason)
@@ -792,7 +1419,7 @@ class DecisionTests(ReviewCase):
             proposed.proposal_id,
             current_source=source,
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=ABSENT,
         )
         self.assertFalse(changed.ok)
@@ -808,7 +1435,7 @@ class DecisionTests(ReviewCase):
                 proposed.proposal_id,
                 current_source=source,
                 current_candidate=CANDIDATE,
-                current_destination="shared-shelf",
+                current_destination="knowledge/concepts/shared.md",
                 current_destination_state=ABSENT,
             ).matched
         )
@@ -818,7 +1445,7 @@ class DecisionTests(ReviewCase):
             proposed.proposal_id,
             current_source=source,
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=ABSENT,
         )
         self.assertFalse(missing.ok)
@@ -851,7 +1478,16 @@ class DecisionTests(ReviewCase):
                     preview.reason, "review storage is malformed"
                 )
         state_path.write_text(
-            json.dumps(dict(original, version=2), sort_keys=True) + "\n",
+            json.dumps(dict(original, version=1), sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        os.chmod(state_path, 0o600)
+        self.assertEqual(
+            candidate_preview(self.root, proposed.proposal_id).reason,
+            REASON_STATE_MIGRATION,
+        )
+        state_path.write_text(
+            json.dumps(dict(original, version=3), sort_keys=True) + "\n",
             encoding="utf-8",
         )
         os.chmod(state_path, 0o600)
@@ -952,7 +1588,7 @@ class DecisionTests(ReviewCase):
         def replace_state(_proposal, _candidate) -> bool:
             state_path = self.root / PRIVATE_REVIEW_STATE
             state_path.write_text(
-                '{"records":[],"version":1}\n', encoding="utf-8"
+                '{"records":[],"version":2}\n', encoding="utf-8"
             )
             os.chmod(state_path, 0o600)
             return True
@@ -1168,7 +1804,8 @@ class StorageSafetyTests(ReviewCase):
         other_id = sensitivity_review.proposal_id_for(
             source_id=item2.input_id,
             source_digest=item2.digest,
-            destination="shared-shelf",
+            knowledge_path="knowledge",
+            destination="knowledge/concepts/shared.md",
             expected_destination_state=ABSENT,
             candidate_digest=hashlib.sha256(other_candidate).hexdigest(),
             candidate_size=len(other_candidate),
@@ -1182,7 +1819,7 @@ class StorageSafetyTests(ReviewCase):
             item2.input_id,
             item2.digest,
             other_candidate,
-            destination="shared-shelf",
+            destination="knowledge/concepts/shared.md",
             expected_destination_state=ABSENT,
         )
         self.assertFalse(blocked.ok)
@@ -1200,7 +1837,8 @@ class StorageSafetyTests(ReviewCase):
         new_id = sensitivity_review.proposal_id_for(
             source_id=item.input_id,
             source_digest=item.digest,
-            destination="shared-shelf",
+            knowledge_path="knowledge",
+            destination="knowledge/concepts/shared.md",
             expected_destination_state=ABSENT,
             candidate_digest=hashlib.sha256(new_candidate).hexdigest(),
             candidate_size=len(new_candidate),
@@ -1748,6 +2386,73 @@ class StorageSafetyTests(ReviewCase):
             info = directory.stat()
             self.assertIn((info.st_dev, info.st_ino), synced_directories)
 
+class StateMigrationTests(ReviewCase):
+    def test_version_one_opaque_token_state_requires_explicit_migration(
+        self,
+    ) -> None:
+        _source, item, _staged = self.make_source()
+        old_record = {
+            "proposal_id": "rewrite-" + "a" * 64,
+            "source_id": item.input_id,
+            "source_digest": item.digest,
+            "destination": "shared-shelf",
+            "expected_destination_state": ABSENT.manifest(),
+            "candidate_digest": hashlib.sha256(CANDIDATE).hexdigest(),
+            "candidate_size": len(CANDIDATE),
+            "review": None,
+        }
+        old_state = (
+            json.dumps(
+                {"version": 1, "records": [old_record]},
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            + "\n"
+        ).encode("utf-8")
+        state_path = self.root / PRIVATE_REVIEW_STATE
+        self.write_private(PRIVATE_REVIEW_STATE, old_state)
+        self.assertEqual(state_path.read_bytes(), old_state)
+        preview = candidate_preview(self.root, old_record["proposal_id"])
+        self.assertFalse(preview.ok)
+        self.assertEqual(preview.reason, REASON_STATE_MIGRATION)
+        self.assert_content_free(preview)
+        verification = verify_approval_record(
+            self.root,
+            old_record["proposal_id"],
+            current_source=SourceVersion(item.input_id, item.digest),
+            current_candidate=CANDIDATE,
+            current_destination="knowledge/concepts/shared.md",
+            current_destination_state=ABSENT,
+        )
+        self.assertFalse(verification.ok)
+        self.assertEqual(verification.reason, REASON_STATE_MIGRATION)
+        blocked = self.propose(item)
+        self.assertFalse(blocked.ok)
+        self.assertEqual(blocked.reason, REASON_STATE_MIGRATION)
+        self.assertEqual(state_path.read_bytes(), old_state)
+        self.assertNotIn(
+            b"knowledge/concepts/shared.md", state_path.read_bytes()
+        )
+
+        v2_record = {
+            key: value
+            for key, value in old_record.items()
+            if key != "knowledge_path"
+        }
+        v2_state = (
+            json.dumps(
+                {"version": 2, "records": [v2_record]},
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            + "\n"
+        ).encode("utf-8")
+        self.write_private(PRIVATE_REVIEW_STATE, v2_state)
+        malformed = candidate_preview(self.root, old_record["proposal_id"])
+        self.assertFalse(malformed.ok)
+        self.assertEqual(malformed.reason, "review storage is malformed")
+
+
 class CliTests(ReviewCase):
     def test_cli_review_flow_keeps_candidate_only_in_private_storage_and_preview(
         self,
@@ -1766,7 +2471,7 @@ class CliTests(ReviewCase):
 
         code, out, err = self.cli(
             "review", "propose", item.input_id, item.digest,
-            "--destination", "shared-shelf",
+            "--destination", "knowledge/concepts/shared.md",
             "--expected-destination", "absent",
             "--candidate-file", "drafts/candidate.md",
         )
@@ -1861,7 +2566,7 @@ class CliTests(ReviewCase):
             proposal_id,
             current_source=SourceVersion(item.input_id, item.digest),
             current_candidate=candidate_data,
-            current_destination="shared-shelf",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=ABSENT,
         )
         self.assertTrue(verification.matched, verification.reason)
@@ -1943,10 +2648,11 @@ class CliTests(ReviewCase):
     def test_cli_reject_validates_arguments_and_stdin_proposal(self) -> None:
         _source, item, _staged = self.make_source()
         self.write_bytes("drafts/candidate.md", CANDIDATE)
+        self.write_bytes("knowledge/concepts/shared.md", PRESENT_BYTES)
         with patch("sys.stdin", io.BytesIO(CANDIDATE)):
             code, out, err = self.cli(
                 "review", "propose", item.input_id, item.digest,
-                "--destination", "shared-shelf",
+                "--destination", "knowledge/concepts/shared.md",
                 "--expected-destination", "present",
                 "--expected-destination-digest", PRESENT.digest,
                 "--expected-destination-size", str(PRESENT.size),
@@ -1967,7 +2673,7 @@ class CliTests(ReviewCase):
 
         code, _out, err = self.cli(
             "review", "propose", item.input_id, item.digest,
-            "--destination", "shared-shelf",
+            "--destination", "knowledge/concepts/shared.md",
             "--expected-destination", "absent",
             "--expected-destination-digest", "0" * 64,
             "--candidate-file", "drafts/candidate.md",
@@ -1977,7 +2683,7 @@ class CliTests(ReviewCase):
         self.assertNotIn(SENTINEL, err)
         code, _out, err = self.cli(
             "review", "propose", item.input_id, item.digest,
-            "--destination", "shared-shelf",
+            "--destination", "knowledge/concepts/shared.md",
             "--expected-destination", "present",
             "--candidate-file", "drafts/candidate.md",
         )
@@ -2011,7 +2717,7 @@ class CliTests(ReviewCase):
         _source, item, _staged = self.make_source()
         code, _out, err = self.cli(
             "review", "propose", item.input_id, item.digest,
-            "--destination", "shared-shelf",
+            "--destination", "knowledge/concepts/shared.md",
             "--expected-destination", "absent",
             "--candidate-file", ".",
         )
@@ -2022,7 +2728,7 @@ class CliTests(ReviewCase):
 
         code, _out, err = self.cli(
             "review", "propose", "bad id", "0" * 64,
-            "--destination", "shared-shelf",
+            "--destination", "knowledge/concepts/shared.md",
             "--expected-destination", "absent",
             "--candidate-file", "drafts/candidate.md",
         )

@@ -7,7 +7,7 @@
 
 ## 2. Reviewed publication
 
-- [x] 2.1 Implement a private generic rewrite proposal and explicit approval binding exact wording, source version, destination and destination state; test rejection, tampering and stale approval without model calls. Evidence: synthetic review and compatibility tests, Ruff and security review; generic wording remains a human judgment and no publication is enabled.
+- [x] 2.1 Implement a private generic rewrite proposal and explicit approval binding exact wording, source version, destination and destination state; test rejection, tampering and stale approval without model calls. Evidence: synthetic review tests and security review; generic wording remains a human judgment and no publication is enabled.
 - [ ] 2.2 Implement non-overwriting private archival and recoverable publication with content-free records; test interrupted operations and ensure raw data is never deleted.
 
 ## 3. Shelf safeguards and review
@@ -26,7 +26,11 @@
 - An offline approval-binding primitive distinguishes absent and present
   destination states and binds candidate bytes, source and destination. The
   private review workflow stores unauthenticated approval records and verifies
-  staged source bytes; it does not prove human review or publish or archive.
+  staged source bytes and the actual shelf path and state; it does not prove
+  human review or publish or archive. Legacy version 1 review state is refused.
+- A disposable snapshot of `a559bba` plus the destination-binding changes
+  passed 1,848 offline tests with one skip, Ruff, strict OpenSpec validation
+  and offline wheel lifecycle. The final handoff update was not in that snapshot.
 - Unreviewed legacy receipt admission needs a decision: exact-version human
   approval protects default hold but changes legacy zero-step eligibility.
   Until resolved, do not claim universal enforcement or treat a pattern

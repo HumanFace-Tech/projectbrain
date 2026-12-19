@@ -21,6 +21,7 @@ from projectbrain.sensitivity_approval import (
     REASON_APPROVAL_CANDIDATE,
     REASON_APPROVAL_DESTINATION,
     REASON_APPROVAL_DESTINATION_STATE,
+    REASON_APPROVAL_KNOWLEDGE_PATH,
     REASON_APPROVAL_SOURCE,
     REASON_CANDIDATE,
     REASON_CANDIDATE_CHANGED,
@@ -28,11 +29,14 @@ from projectbrain.sensitivity_approval import (
     REASON_CURRENT_CANDIDATE,
     REASON_CURRENT_DESTINATION,
     REASON_CURRENT_DESTINATION_STATE,
+    REASON_CURRENT_KNOWLEDGE_PATH,
     REASON_CURRENT_SOURCE,
     REASON_DESTINATION,
     REASON_DESTINATION_CHANGED,
     REASON_DESTINATION_STATE,
     REASON_DESTINATION_STATE_CHANGED,
+    REASON_KNOWLEDGE_PATH,
+    REASON_KNOWLEDGE_PATH_CHANGED,
     REASON_NOT_APPROVED,
     REASON_PROPOSAL_INVALID,
     REASON_PROPOSAL_TAMPERED,
@@ -74,7 +78,8 @@ def proposal(**overrides: object) -> RewriteProposal:
         "source_id": "source-1",
         "source_digest": SOURCE_DIGEST,
         "candidate": CANDIDATE,
-        "destination": "shared-shelf",
+        "knowledge_path": "knowledge",
+        "destination": "knowledge/concepts/shared.md",
         "expected_destination_state": BASE_STATE,
     }
     fields.update(overrides)
@@ -103,7 +108,7 @@ class ProposalValidationTests(unittest.TestCase):
         )
         self.assertEqual(value.candidate_size, len(data))
         self.assertEqual(value.source, source())
-        self.assertEqual(value.destination, "shared-shelf")
+        self.assertEqual(value.destination, "knowledge/concepts/shared.md")
         self.assertEqual(value.expected_destination_state, BASE_STATE)
         self.assertFalse(value.safety_verified)
         self.assertFalse(value.generic_rewrite_verified)
@@ -131,7 +136,8 @@ class ProposalValidationTests(unittest.TestCase):
                     source_id=source_id,  # type: ignore[arg-type]
                     source_digest=SOURCE_DIGEST,
                     candidate=CANDIDATE,
-                    destination="shared-shelf",
+                    knowledge_path="knowledge",
+                    destination="knowledge/concepts/shared.md",
                     expected_destination_state=BASE_STATE,
                 )
                 self.assertTrue(outcome.blocked)
@@ -143,7 +149,8 @@ class ProposalValidationTests(unittest.TestCase):
                     source_id="source-1",
                     source_digest=digest,  # type: ignore[arg-type]
                     candidate=CANDIDATE,
-                    destination="shared-shelf",
+                    knowledge_path="knowledge",
+                    destination="knowledge/concepts/shared.md",
                     expected_destination_state=BASE_STATE,
                 )
                 self.assertTrue(outcome.blocked)
@@ -156,7 +163,8 @@ class ProposalValidationTests(unittest.TestCase):
                     source_id="source-1",
                     source_digest=SOURCE_DIGEST,
                     candidate=candidate,  # type: ignore[arg-type]
-                    destination="shared-shelf",
+                    knowledge_path="knowledge",
+                    destination="knowledge/concepts/shared.md",
                     expected_destination_state=BASE_STATE,
                 )
                 self.assertTrue(outcome.blocked)
@@ -166,7 +174,8 @@ class ProposalValidationTests(unittest.TestCase):
                 source_id="source-1",
                 source_digest=SOURCE_DIGEST,
                 candidate=b"12345",
-                destination="shared-shelf",
+                knowledge_path="knowledge",
+                destination="knowledge/concepts/shared.md",
                 expected_destination_state=BASE_STATE,
             )
             self.assertTrue(over.blocked)
@@ -175,7 +184,8 @@ class ProposalValidationTests(unittest.TestCase):
                 source_id="source-1",
                 source_digest=SOURCE_DIGEST,
                 candidate=b"1234",
-                destination="shared-shelf",
+                knowledge_path="knowledge",
+                destination="knowledge/concepts/shared.md",
                 expected_destination_state=BASE_STATE,
             )
             self.assertTrue(at_limit.ok, at_limit)
@@ -218,6 +228,7 @@ class ProposalValidationTests(unittest.TestCase):
                     source_id="source-1",
                     source_digest=SOURCE_DIGEST,
                     candidate=CANDIDATE,
+                    knowledge_path="knowledge",
                     destination=destination,  # type: ignore[arg-type]
                     expected_destination_state=BASE_STATE,
                 )
@@ -241,7 +252,8 @@ class ProposalValidationTests(unittest.TestCase):
                     source_id="source-1",
                     source_digest=SOURCE_DIGEST,
                     candidate=CANDIDATE,
-                    destination="shared-shelf",
+                    knowledge_path="knowledge",
+                    destination="knowledge/concepts/shared.md",
                     expected_destination_state=state,  # type: ignore[arg-type]
                 )
                 self.assertTrue(outcome.blocked)
@@ -251,7 +263,8 @@ class ProposalValidationTests(unittest.TestCase):
                 source_id="source-1",
                 source_digest=SOURCE_DIGEST,
                 candidate=CANDIDATE,
-                destination="shared-shelf",
+                knowledge_path="knowledge",
+                destination="knowledge/concepts/shared.md",
                 expected_destination_state=DestinationState.present(
                     SOURCE_DIGEST, 5
                 ),
@@ -259,13 +272,125 @@ class ProposalValidationTests(unittest.TestCase):
             self.assertTrue(over.blocked)
             self.assertEqual(over.reason, REASON_DESTINATION_STATE)
 
-    def test_token_length_uses_the_max_token_chars_constant(self) -> None:
+    def test_destination_binds_a_canonical_safe_knowledge_path(self) -> None:
+        invalid = (
+            "",
+            "knowledge",
+            "knowledge/",
+            "knowledge/foo",
+            "knowledge/foo.txt",
+            "knowledge/foo.MD",
+            "knowledge/.md",
+            "other/foo.md",
+            "../knowledge/foo.md",
+            "/knowledge/foo.md",
+            "knowledge/../knowledge/foo.md",
+            "knowledge/./foo.md",
+            "knowledge//foo.md",
+            "knowledge/concepts/../../foo.md",
+            "knowledge\\concepts\\foo.md",
+            " knowledge/concepts/foo.md",
+            "knowledge/concepts/foo.md ",
+            "knowledge/ concepts/foo.md",
+            "knowledge/concepts/foo.md/",
+            "knowledge/inbox/foo.md",
+            "knowledge/Inbox/foo.md",
+            "knowledge/.projectbrain-private/foo.md",
+            "knowledge/.hidden/foo.md",
+            "knowledge/secrets/foo.md",
+            "knowledge/secrets.json",
+            "knowledge/concepts/credentials.md",
+            "knowledge/index.md",
+            "knowledge/SCHEMA.md",
+            "knowledge/curation-log.md",
+            "knowledge/INDEX.md",
+            "knowledge/concepts/foo.md\x00",
+            "knowledge/concepts/foo\x1b.md",
+            "knowledge/concepts/foo\u202e.md",
+            "knowledge/concepts/foo\ud800.md",
+            None,
+            42,
+        )
+        for destination in invalid:
+            with self.subTest(destination=destination):
+                outcome = propose_rewrite(
+                    source_id="source-1",
+                    source_digest=SOURCE_DIGEST,
+                    candidate=CANDIDATE,
+                    knowledge_path="knowledge",
+                    destination=destination,  # type: ignore[arg-type]
+                    expected_destination_state=BASE_STATE,
+                )
+                self.assertTrue(outcome.blocked)
+                self.assertEqual(outcome.reason, REASON_DESTINATION)
+        for knowledge_path in (
+            "",
+            "/knowledge",
+            "../knowledge",
+            "knowledge/",
+            "knowledge//concepts",
+            "knowledge/./concepts",
+            ".projectbrain-private",
+            "knowledge/inbox",
+            "knowledge/assets",
+            "knowledge/secrets",
+            "knowledge\\concepts",
+            "knowledge\x00",
+            "knowledge\u202e",
+            None,
+            42,
+        ):
+            with self.subTest(knowledge_path=knowledge_path):
+                outcome = propose_rewrite(
+                    source_id="source-1",
+                    source_digest=SOURCE_DIGEST,
+                    candidate=CANDIDATE,
+                    knowledge_path=knowledge_path,  # type: ignore[arg-type]
+                    destination="knowledge/concepts/shared.md",
+                    expected_destination_state=BASE_STATE,
+                )
+                self.assertTrue(outcome.blocked)
+                self.assertEqual(outcome.reason, REASON_KNOWLEDGE_PATH)
+
+    def test_exact_destination_and_knowledge_path_bytes_are_preserved(self) -> None:
+        exact_knowledge = "docs/Knowledge"
+        exact_destination = "docs/Knowledge/Concepts/Caf\u00e9 Name.md"
+        outcome = propose_rewrite(
+            source_id="source-1",
+            source_digest=SOURCE_DIGEST,
+            candidate=CANDIDATE,
+            knowledge_path=exact_knowledge,
+            destination=exact_destination,
+            expected_destination_state=BASE_STATE,
+        )
+        self.assertTrue(outcome.ok, outcome)
+        assert outcome.proposal is not None
+        proposal_value = outcome.proposal
+        self.assertEqual(proposal_value.knowledge_path, exact_knowledge)
+        self.assertEqual(proposal_value.destination, exact_destination)
+        review_outcome = review_proposal(proposal_value, approved=True)
+        assert review_outcome.review is not None
+        self.assertEqual(review_outcome.review.knowledge_path, exact_knowledge)
+        self.assertEqual(review_outcome.review.destination, exact_destination)
+        self.assertEqual(
+            proposal_value.manifest()["knowledge_path"], exact_knowledge
+        )
+        self.assertEqual(
+            review_outcome.review.manifest()["destination"], exact_destination
+        )
+        self.assertNotEqual(
+            proposal_value.destination,
+            proposal_value.destination.casefold(),
+        )
+
+    def test_source_length_uses_the_max_token_chars_constant(self) -> None:
         with patch.object(sensitivity_approval, "MAX_TOKEN_CHARS", 4):
             accepted = propose_rewrite(
                 source_id="abcd",
                 source_digest=SOURCE_DIGEST,
                 candidate=CANDIDATE,
-                destination="abcd",
+                knowledge_path="knowledge",
+                destination="knowledge/concepts/shared.md",
                 expected_destination_state=BASE_STATE,
             )
             self.assertTrue(accepted.ok, accepted)
@@ -273,24 +398,18 @@ class ProposalValidationTests(unittest.TestCase):
                 source_id="abcde",
                 source_digest=SOURCE_DIGEST,
                 candidate=CANDIDATE,
-                destination="abcd",
+                knowledge_path="knowledge",
+                destination="knowledge/concepts/shared.md",
                 expected_destination_state=BASE_STATE,
             )
             self.assertEqual(long_source.reason, REASON_SOURCE_ID)
-            long_destination = propose_rewrite(
-                source_id="abcd",
-                source_digest=SOURCE_DIGEST,
-                candidate=CANDIDATE,
-                destination="abcde",
-                expected_destination_state=BASE_STATE,
-            )
-            self.assertEqual(long_destination.reason, REASON_DESTINATION)
 
     def test_direct_construction_validates_with_fixed_reasons(self) -> None:
         with self.assertRaises(ValueError) as invalid:
             RewriteProposal(
                 source=SourceVersion("source-1", SOURCE_DIGEST),
-                destination="shared-shelf",
+                knowledge_path="knowledge",
+                destination="knowledge/concepts/shared.md",
                 expected_destination_state=BASE_STATE,
                 candidate=SENTINEL,  # type: ignore[arg-type]
             )
@@ -307,7 +426,8 @@ class ProposalValidationTests(unittest.TestCase):
                     source_id="source-1",
                     source_digest=SOURCE_DIGEST,
                     candidate=candidate,
-                    destination="shared-shelf",
+                    knowledge_path="knowledge",
+                    destination="knowledge/concepts/shared.md",
                     expected_destination_state=BASE_STATE,
                 )
                 self.assertEqual(outcome.status, "proposed")
@@ -326,14 +446,16 @@ class ProposalValidationTests(unittest.TestCase):
             source_id="source-1",
             source_digest=SOURCE_DIGEST,
             candidate=CANDIDATE,
-            destination="shared-shelf",
+            knowledge_path="knowledge",
+            destination="knowledge/concepts/shared.md",
             expected_destination_state=BASE_STATE,
         )
         second = propose_rewrite(
             source_id="source-1",
             source_digest=SOURCE_DIGEST,
             candidate=CANDIDATE,
-            destination="shared-shelf",
+            knowledge_path="knowledge",
+            destination="knowledge/concepts/shared.md",
             expected_destination_state=BASE_STATE,
         )
         self.assertEqual(first, second)
@@ -391,7 +513,8 @@ class ReviewTests(unittest.TestCase):
             value,
             current_source=source(),
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_knowledge_path="knowledge",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=BASE_STATE,
         )
         self.assertTrue(result.blocked)
@@ -408,7 +531,8 @@ class ReviewTests(unittest.TestCase):
             proposal(),
             current_source=source(),
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_knowledge_path="knowledge",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=BASE_STATE,
         )
         self.assertTrue(result.blocked)
@@ -424,7 +548,8 @@ class VerificationTests(unittest.TestCase):
             value,
             current_source=source(),
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_knowledge_path="knowledge",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=BASE_STATE,
         )
         self.assertEqual(result.status, "matched")
@@ -447,13 +572,15 @@ class VerificationTests(unittest.TestCase):
         for name in (
             "current_source",
             "current_candidate",
+            "current_knowledge_path",
             "current_destination",
             "current_destination_state",
         ):
             kwargs: dict[str, object] = {
                 "current_source": source(),
                 "current_candidate": CANDIDATE,
-                "current_destination": "shared-shelf",
+                "current_knowledge_path": "knowledge",
+                "current_destination": "knowledge/concepts/shared.md",
                 "current_destination_state": BASE_STATE,
             }
             kwargs.pop(name)
@@ -473,7 +600,12 @@ class VerificationTests(unittest.TestCase):
              REASON_APPROVAL_CANDIDATE),
             (dataclasses.replace(review, candidate_size=review.candidate_size + 1),
              REASON_APPROVAL_CANDIDATE),
-            (dataclasses.replace(review, destination="other-shelf"),
+            (dataclasses.replace(
+                review,
+                knowledge_path="shelves",
+                destination="shelves/concepts/shared.md",
+            ), REASON_APPROVAL_KNOWLEDGE_PATH),
+            (dataclasses.replace(review, destination="knowledge/concepts/other.md"),
              REASON_APPROVAL_DESTINATION),
             (dataclasses.replace(
                 review,
@@ -494,7 +626,8 @@ class VerificationTests(unittest.TestCase):
                     value,
                     current_source=source(),
                     current_candidate=CANDIDATE,
-                    current_destination="shared-shelf",
+                    current_knowledge_path="knowledge",
+                    current_destination="knowledge/concepts/shared.md",
                     current_destination_state=BASE_STATE,
                 )
                 self.assertTrue(result.blocked)
@@ -506,6 +639,7 @@ class VerificationTests(unittest.TestCase):
         review = approved(value)
         malformed = (
             dataclasses.replace(review, source=SourceVersion("source-1", "bad")),
+            dataclasses.replace(review, knowledge_path="../escape"),
             dataclasses.replace(review, destination="../escape"),
             dataclasses.replace(
                 review,
@@ -522,7 +656,8 @@ class VerificationTests(unittest.TestCase):
                     value,
                     current_source=source(),
                     current_candidate=CANDIDATE,
-                    current_destination="shared-shelf",
+                    current_knowledge_path="knowledge",
+                    current_destination="knowledge/concepts/shared.md",
                     current_destination_state=BASE_STATE,
                 )
                 self.assertTrue(result.blocked)
@@ -534,7 +669,14 @@ class VerificationTests(unittest.TestCase):
         changed_values = (
             (proposal(source_digest=OTHER_DIGEST), REASON_APPROVAL_SOURCE),
             (proposal(candidate=b"changed candidate"), REASON_APPROVAL_CANDIDATE),
-            (proposal(destination="other-shelf"), REASON_APPROVAL_DESTINATION),
+            (
+                proposal(
+                    knowledge_path="shelves",
+                    destination="shelves/concepts/shared.md",
+                ),
+                REASON_APPROVAL_KNOWLEDGE_PATH,
+            ),
+            (proposal(destination="knowledge/concepts/other.md"), REASON_APPROVAL_DESTINATION),
             (proposal(expected_destination_state=DestinationState.present(
                 OTHER_DIGEST, 3)), REASON_APPROVAL_DESTINATION_STATE),
             (proposal(expected_destination_state=DestinationState.absent()),
@@ -547,7 +689,8 @@ class VerificationTests(unittest.TestCase):
                     changed,
                     current_source=source(),
                     current_candidate=CANDIDATE,
-                    current_destination="shared-shelf",
+                    current_knowledge_path="knowledge",
+                    current_destination="knowledge/concepts/shared.md",
                     current_destination_state=BASE_STATE,
                 )
                 self.assertTrue(result.blocked)
@@ -568,7 +711,15 @@ class VerificationTests(unittest.TestCase):
                 REASON_CANDIDATE_CHANGED,
             ),
             (
-                {"current_destination": "other-shelf"},
+                {"current_knowledge_path": "shelves"},
+                REASON_KNOWLEDGE_PATH_CHANGED,
+            ),
+            (
+                {"current_knowledge_path": "../escape"},
+                REASON_CURRENT_KNOWLEDGE_PATH,
+            ),
+            (
+                {"current_destination": "knowledge/concepts/other.md"},
                 REASON_DESTINATION_CHANGED,
             ),
             (
@@ -597,7 +748,8 @@ class VerificationTests(unittest.TestCase):
                 kwargs: dict[str, object] = {
                     "current_source": source(),
                     "current_candidate": CANDIDATE,
-                    "current_destination": "shared-shelf",
+                    "current_knowledge_path": "knowledge",
+                    "current_destination": "knowledge/concepts/shared.md",
                     "current_destination_state": BASE_STATE,
                 }
                 kwargs.update(overrides)
@@ -615,7 +767,8 @@ class VerificationTests(unittest.TestCase):
             value,
             current_source=source(),
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_knowledge_path="knowledge",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=DestinationState.absent(),
         )
         self.assertTrue(matched.matched)
@@ -629,7 +782,8 @@ class VerificationTests(unittest.TestCase):
                     value,
                     current_source=source(),
                     current_candidate=CANDIDATE,
-                    current_destination="shared-shelf",
+                    current_knowledge_path="knowledge",
+                    current_destination="knowledge/concepts/shared.md",
                     current_destination_state=existing,
                 )
                 self.assertTrue(result.blocked)
@@ -645,7 +799,8 @@ class VerificationTests(unittest.TestCase):
             value,
             current_source=source(),
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_knowledge_path="knowledge",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=EMPTY_PRESENT_STATE,
         )
         self.assertTrue(matched.matched)
@@ -654,7 +809,8 @@ class VerificationTests(unittest.TestCase):
             value,
             current_source=source(),
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_knowledge_path="knowledge",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=DestinationState.absent(),
         )
         self.assertTrue(blocked.blocked)
@@ -669,7 +825,8 @@ class VerificationTests(unittest.TestCase):
         kwargs: dict[str, object] = {
             "current_source": source(),
             "current_candidate": CANDIDATE,
-            "current_destination": "shared-shelf",
+            "current_knowledge_path": "knowledge",
+            "current_destination": "knowledge/concepts/shared.md",
             "current_destination_state": BASE_STATE,
         }
         first = verify_approval(review, value, **kwargs)  # type: ignore[arg-type]
@@ -679,7 +836,7 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(review, snapshot)
 
         changed_destination = {
-            **kwargs, "current_destination": "other-shelf"
+            **kwargs, "current_destination": "knowledge/concepts/other.md"
         }
         self.assertEqual(
             verify_approval(
@@ -719,6 +876,10 @@ class VerificationTests(unittest.TestCase):
                 {"current_candidate": bytearray(CANDIDATE)},
                 REASON_CURRENT_CANDIDATE,
             ),
+            (
+                {"current_knowledge_path": f"../{SENTINEL}"},
+                REASON_CURRENT_KNOWLEDGE_PATH,
+            ),
             ({"current_destination": f"{SENTINEL}/bad"},
              REASON_CURRENT_DESTINATION),
             (
@@ -739,7 +900,8 @@ class VerificationTests(unittest.TestCase):
                 kwargs: dict[str, object] = {
                     "current_source": source(),
                     "current_candidate": CANDIDATE,
-                    "current_destination": "shared-shelf",
+                    "current_knowledge_path": "knowledge",
+                    "current_destination": "knowledge/concepts/shared.md",
                     "current_destination_state": BASE_STATE,
                 }
                 kwargs.update(overrides)
@@ -760,7 +922,8 @@ class VerificationTests(unittest.TestCase):
             value,
             current_source=source(),
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_knowledge_path="knowledge",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=BASE_STATE,
         )
         self.assertTrue(result.blocked)
@@ -774,7 +937,8 @@ class VerificationTests(unittest.TestCase):
             restored,
             current_source=source(),
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_knowledge_path="knowledge",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=BASE_STATE,
         )
         self.assertTrue(result.blocked)
@@ -800,7 +964,8 @@ class ContentFreeRecordTests(unittest.TestCase):
             source_id="source-1",
             source_digest=SOURCE_DIGEST,
             candidate=CANDIDATE,
-            destination="shared-shelf",
+            knowledge_path="knowledge",
+            destination="knowledge/concepts/shared.md",
             expected_destination_state=BASE_STATE,
         )
         self.assert_free(outcome)
@@ -815,7 +980,8 @@ class ContentFreeRecordTests(unittest.TestCase):
             outcome.proposal,
             current_source=source(),
             current_candidate=CANDIDATE,
-            current_destination="shared-shelf",
+            current_knowledge_path="knowledge",
+            current_destination="knowledge/concepts/shared.md",
             current_destination_state=BASE_STATE,
         )
         self.assert_free(verification)
@@ -823,7 +989,8 @@ class ContentFreeRecordTests(unittest.TestCase):
             source_id="source-1",
             source_digest=SOURCE_DIGEST,
             candidate=SENTINEL,  # type: ignore[arg-type]
-            destination="shared-shelf",
+            knowledge_path="knowledge",
+            destination="knowledge/concepts/shared.md",
             expected_destination_state=BASE_STATE,
         )
         self.assert_free(blocked)
@@ -834,7 +1001,8 @@ class ContentFreeRecordTests(unittest.TestCase):
             source_id=f"{SENTINEL} invalid",
             source_digest=SOURCE_DIGEST,
             candidate=CANDIDATE,
-            destination="shared-shelf",
+            knowledge_path="knowledge",
+            destination="knowledge/concepts/shared.md",
             expected_destination_state=BASE_STATE,
         )
         self.assertTrue(blocked.blocked)

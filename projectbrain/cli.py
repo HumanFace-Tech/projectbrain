@@ -192,7 +192,11 @@ def parser() -> argparse.ArgumentParser:
     )
     propose.add_argument("input_id")
     propose.add_argument("digest")
-    propose.add_argument("--destination", required=True)
+    propose.add_argument(
+        "--destination",
+        required=True,
+        help="canonical repository-relative Markdown path inside the configured knowledge directory",
+    )
     propose.add_argument(
         "--expected-destination", choices=("absent", "present"), required=True,
     )

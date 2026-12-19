@@ -33,7 +33,7 @@ The curator SHALL propose a generic, name-free and quote-free rewrite for human 
 - **THEN** the prior approval cannot authorize publication
 
 ### Requirement: Retain raw material privately
-Sensitive raw input SHALL be retained in verified ignored and untracked `.projectbrain-private/` storage, archived privately after approved publication, and never deleted by the workflow.
+Sensitive raw input SHALL be retained in verified ignored and untracked `.projectbrain-private/` storage, archived privately after approval and before shelf publication, and never deleted by the workflow.
 
 #### Scenario: Interrupted publication
 - **WHEN** publication or archival is interrupted
