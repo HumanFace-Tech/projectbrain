@@ -26,6 +26,6 @@
 
 ## Execution and handoff
 
-- The committed subset passed 619 tests with sandbox tests required, Ruff, wheel lifecycle and strict OpenSpec validation in a disposable checkout. This does not verify the unfinished working-tree prototypes or complete the integration gate.
+- The committed snapshot at `1766686` passed 1,163 offline tests with sandbox checks required, Ruff, wheel lifecycle and strict OpenSpec validation in a disposable checkout with a synthetic Git baseline. This does not verify the deferred prototypes or complete the integration gate.
 - Tasks 2.2–2.3 remain blocked: a written policy and fake executable do not establish that the actual Claude request uses the approved endpoint and model. The required runtime/egress decision is recorded in `BLOCKERS.md`; no production Claude dispatch is enabled.
 - Policy parsing is preparation only and is not integrated with dispatch or a completed task. Claude selection fails closed before dispatch. Preserve the unrelated release work. No real-profile installation or live model call was made.
