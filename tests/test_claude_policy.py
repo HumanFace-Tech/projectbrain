@@ -25,6 +25,7 @@ from projectbrain.claude_policy import (
     RequestedBinding,
     StandingPolicy,
     canonical_https_endpoint,
+    canonical_local_endpoint,
     load_standing_policy,
     prepare_binding,
 )
@@ -174,6 +175,7 @@ class ValidPolicyTests(PolicyCase):
                 "provider": "anthropic",
                 "endpoint": "https://api.example.com/v1",
                 "project": None,
+                "transport": "https",
             }
         ])
         binding_manifest = prepared.manifest()
@@ -858,6 +860,110 @@ class SideEffectTests(PolicyCase):
         policy = load_standing_policy(path)
         self.assert_refused(prepare_binding, policy, object())
         self.assert_refused(prepare_binding, object(), object())
+
+
+class LocalHttpTransportTests(PolicyCase):
+    def test_local_http_record_matches_only_its_exact_transport(self) -> None:
+        path = self.write_json(policy_dict([{
+            "model": "example-local-model",
+            "provider": "local",
+            "endpoint": "http://10.23.45.67:12345/v1",
+            "transport": "local-http",
+        }]), "local.json")
+        policy = load_standing_policy(path)
+        requested = RequestedBinding(
+            model="example-local-model",
+            provider="local",
+            endpoint="http://10.23.45.67:12345/v1",
+            transport="local-http",
+        )
+        prepared = prepare_binding(policy, requested)
+        prepared.revalidate()
+        self.assertEqual(
+            prepared.manifest()["requested"]["transport"], "local-http"
+        )
+        self.assertEqual(
+            policy.manifest()["records"][0]["transport"], "local-http"
+        )
+        https_request = RequestedBinding(
+            model="example-local-model",
+            provider="local",
+            endpoint="https://10.23.45.67:12345/v1",
+            transport="https",
+        )
+        self.assert_refused(prepare_binding, policy, https_request)
+        with self.assertRaises(ClaudePolicyError):
+            RequestedBinding(
+                model="example-local-model",
+                provider="local",
+                endpoint="http://10.23.45.67:12345/v1",
+                transport="https",
+            )
+        default_transport = RequestedBinding(
+            model="example-local-model",
+            provider="local",
+            endpoint="https://10.23.45.67:12345/v1",
+        )
+        self.assert_refused(prepare_binding, policy, default_transport)
+
+    def test_local_http_endpoint_forms_are_bounded(self) -> None:
+        self.assertEqual(
+            canonical_local_endpoint("http://127.0.0.1:18801/v1"),
+            "http://127.0.0.1:18801/v1",
+        )
+        self.assertEqual(
+            canonical_local_endpoint("http://[::1]:12345/v1"),
+            "http://[::1]:12345/v1",
+        )
+        for bad in (
+            "http://8.8.8.8:12345/v1",
+            "http://example.com:12345/v1",
+            "https://10.23.45.67:12345/v1",
+            "http://10.23.45.67/v1",
+            "http://10.23.45.67:0/v1",
+            "http://10.23.45.67:12345/v1?x=1",
+            "http://10.23.45.67:12345/v1#f",
+            "http://user@10.23.45.67:12345/v1",
+            "http://10.23.45.67:12345/../v1",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ClaudePolicyError):
+                canonical_local_endpoint(bad)
+        with self.assertRaises(ClaudePolicyError):
+            PolicyRecord(
+                model="example-local-model",
+                provider="local",
+                endpoint="http://10.23.45.67:12345/v1",
+            )
+        with self.assertRaises(ClaudePolicyError):
+            PolicyRecord(
+                model="example-local-model",
+                provider="local",
+                endpoint="http://10.23.45.67:12345/v1",
+                transport="plain",
+            )
+        with self.assertRaises(ClaudePolicyError):
+            PolicyRecord(
+                model="example-local-model",
+                provider="local",
+                endpoint="https://10.23.45.67:12345/v1",
+                transport="local-http",
+            )
+
+    def test_transport_field_type_is_checked(self) -> None:
+        policy = load_standing_policy(self.write_json(policy_dict()))
+        self.assert_refused(
+            load_standing_policy,
+            self.write_json(
+                policy_dict([{
+                    "model": "example-local-model",
+                    "provider": "local",
+                    "endpoint": "http://10.23.45.67:12345/v1",
+                    "transport": 1,
+                }]),
+                "bad-transport.json",
+            ),
+        )
+        self.assertTrue(policy.records)
 
 
 if __name__ == "__main__":

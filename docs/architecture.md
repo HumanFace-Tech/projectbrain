@@ -23,7 +23,7 @@ Selected harness (OpenCode, Hermes, or Claude Code)
   shared Project Brain skill + harness-specific invocation
 ```
 
-Claude Code is a supported native integration and can be selected in project or user-level CLI configuration. That selection does not enable CLI dispatch: `pb curate` refuses Claude Code because endpoint and model enforcement are unverified. CLI-launched curation supports OpenCode and Hermes.
+Claude Code is a supported native integration and can be selected in project or user-level CLI configuration. CLI dispatch of Claude Code runs headless through a CLI-owned loopback route (`projectbrain/claude_dispatch.py`) after an exact standing-policy binding, so the child receives the loopback URL and a per-run token instead of the approved endpoint. The interactive menu cannot supply the policy options and refuses a Claude run.
 
 ## Inline terminal interface
 

@@ -78,6 +78,33 @@ separate approval. A live call alone cannot establish an enforced outbound
 boundary. Claude unattended dispatch remains unavailable rather than inferred
 safe from a fake or a successful response.
 
+## Live check against the local Qwen4 gateway (2026-12-20)
+
+With operator approval for synthetic checks on the local Qwen4 gateway only
+(`http://<gateway-ip>:<port>/v1`, model `example-local-model` on the local gateway), the
+installed Claude Code 2.1.353 was run headlessly in a disposable HOME and
+`CLAUDE_CONFIG_DIR` against that gateway through the CLI-owned loopback
+route in `projectbrain/claude_dispatch.py`. The gateway speaks the Anthropic
+Messages API; Claude Code posted to `/v1/messages?beta=true`.
+
+Observed in that check:
+
+- The CLI route forwarded the approved model to the pinned endpoint and
+  refused nothing; the upstream reported `Qwen4-35B-A3B` in the response.
+- `claude --bare -p ... --allowedTools "Bash,Read,Edit" --permission-mode
+  dontAsk --output-format json` exited 0 with `is_error` false.
+- That build exposes only `Bash`, `Read` and `Edit` in this mode; `Write`,
+  `Glob` and `Grep` were not offered to the model. The allowlist therefore
+  uses those three tools, and a file was written through `Bash`.
+- `pb curate initial --harness claude ... --run --yes` completed against a
+  synthetic repository with post-run lint passing and a run-history record.
+
+Not established by that check: that Claude Code only contacts the loopback
+route (it has no other credentials, but a process can still open other
+sockets), that the model output is useful, or that the plaintext local peer
+is authenticated. The check is not a sandbox test and no real profile was
+read or written.
+
 ## Local checks
 
 Run the targeted probe from the checkout:

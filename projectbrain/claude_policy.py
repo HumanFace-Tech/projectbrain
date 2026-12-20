@@ -68,13 +68,16 @@ __all__ = [
     "MAX_RECORDS",
     "POLICY_VERSION",
     "SUPPORTED_SUFFIXES",
+    "TRANSPORTS",
     "ClaudePolicyError",
     "PolicyIdentity",
     "PolicyRecord",
     "PreparedBinding",
     "RequestedBinding",
     "StandingPolicy",
+    "canonical_endpoint",
     "canonical_https_endpoint",
+    "canonical_local_endpoint",
     "load_standing_policy",
     "prepare_binding",
 ]
@@ -93,8 +96,9 @@ _PLATFORM_ERROR = "standing policy cannot be opened safely on this platform"
 _OPEN = os.open
 _STAT = os.stat
 _TOP_LEVEL_FIELDS = frozenset({"version", "records"})
-_RECORD_FIELDS = frozenset({"model", "provider", "endpoint", "project"})
+_RECORD_FIELDS = frozenset({"model", "provider", "endpoint", "project", "transport"})
 _REQUIRED_RECORD_FIELDS = frozenset({"model", "provider", "endpoint"})
+TRANSPORTS = ("https", "local-http")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _MODEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._:+@-]*[A-Za-z0-9])?")
 _PROVIDER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
@@ -283,19 +287,109 @@ def canonical_https_endpoint(value: object) -> str:
     return f"https://{host_text}{port_out}{path}"
 
 
+def canonical_local_endpoint(value: object) -> str:
+    """Return one canonical plaintext private-network endpoint or refuse.
+
+    Plaintext is allowed only to an IPv4 or IPv6 literal that is loopback,
+    private, or link-local, with an explicit port. A public address, a host
+    name, a query, a fragment, userinfo, a wildcard or a non-canonical port
+    or path is refused. The operator opts in per policy record with
+    ``transport = "local-http"``; a plaintext peer is not authenticated.
+    """
+    text = _check_text(value, MAX_ENDPOINT_LENGTH, "standing policy endpoint is invalid")
+    if any(char in text for char in "\\*?#%"):
+        raise ClaudePolicyError("standing policy endpoint is unsafe")
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        raise ClaudePolicyError("standing policy endpoint is invalid") from None
+    if parts.scheme != "http" or not parts.netloc:
+        raise ClaudePolicyError("local endpoint must be http")
+    if parts.query or parts.fragment or "@" in parts.netloc:
+        raise ClaudePolicyError("standing policy endpoint is unsafe")
+    if parts.username is not None or parts.password is not None:
+        raise ClaudePolicyError("standing policy endpoint is unsafe")
+
+    netloc = parts.netloc
+    if netloc.startswith("["):
+        end = netloc.find("]")
+        if end == -1 or not netloc[end + 1 :].startswith(":"):
+            raise ClaudePolicyError("local endpoint requires an IPv6 literal and port")
+        host_inner = netloc[1:end]
+        port_text = netloc[end + 2 :]
+        try:
+            address = ipaddress.IPv6Address(host_inner)
+        except ValueError:
+            raise ClaudePolicyError("local endpoint must be a literal IP address") from None
+        host_text = f"[{address.compressed}]"
+    else:
+        if netloc.count(":") != 1:
+            raise ClaudePolicyError("local endpoint requires an explicit port")
+        host_raw, port_text = netloc.rsplit(":", 1)
+        try:
+            address = ipaddress.IPv4Address(host_raw)
+        except ValueError:
+            raise ClaudePolicyError("local endpoint must be a literal IP address") from None
+        if str(address) != host_raw:
+            raise ClaudePolicyError("standing policy endpoint host is invalid")
+        host_text = str(address)
+    if not (
+        address.is_loopback
+        or address.is_private
+        or address.is_link_local
+    ):
+        raise ClaudePolicyError("local endpoint must be a private or loopback address")
+    if not port_text or len(port_text) > 5 or not port_text.isdigit():
+        raise ClaudePolicyError("standing policy endpoint port is invalid")
+    if port_text.startswith("0"):
+        raise ClaudePolicyError("standing policy endpoint port is invalid")
+    port = int(port_text)
+    if not 1 <= port <= 65_535:
+        raise ClaudePolicyError("standing policy endpoint port is invalid")
+    path = parts.path
+    if path:
+        if not path.startswith("/") or path == "/" or path.endswith("/"):
+            raise ClaudePolicyError("standing policy endpoint path is invalid")
+        segments = path[1:].split("/")
+        if any(
+            not segment
+            or segment in {".", ".."}
+            or _PATH_SEGMENT.fullmatch(segment) is None
+            for segment in segments
+        ):
+            raise ClaudePolicyError("standing policy endpoint path is invalid")
+    return f"http://{host_text}:{port}{path}"
+
+
+def canonical_endpoint(value: object, transport: object = "https") -> str:
+    """Return a canonical endpoint for the selected transport."""
+    if transport == "https":
+        return canonical_https_endpoint(value)
+    if transport == "local-http":
+        return canonical_local_endpoint(value)
+    raise ClaudePolicyError("standing policy transport is invalid")
+
+
 @dataclass(frozen=True)
 class PolicyRecord:
-    """One exact model, provider, and canonical endpoint binding."""
+    """One exact model, provider, transport and canonical endpoint binding."""
 
     model: str
     provider: str
     endpoint: str
     project: str | None = None
+    transport: str = "https"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "model", _validate_model(self.model))
         object.__setattr__(self, "provider", _validate_provider(self.provider))
-        object.__setattr__(self, "endpoint", canonical_https_endpoint(self.endpoint))
+        if self.transport not in TRANSPORTS:
+            raise ClaudePolicyError("standing policy transport is invalid")
+        object.__setattr__(
+            self,
+            "endpoint",
+            canonical_endpoint(self.endpoint, self.transport),
+        )
         if self.project is not None:
             object.__setattr__(self, "project", _validate_project(self.project))
 
@@ -308,11 +402,18 @@ class RequestedBinding:
     provider: str
     endpoint: str
     project: str | None = None
+    transport: str = "https"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "model", _validate_model(self.model))
         object.__setattr__(self, "provider", _validate_provider(self.provider))
-        object.__setattr__(self, "endpoint", canonical_https_endpoint(self.endpoint))
+        if self.transport not in TRANSPORTS:
+            raise ClaudePolicyError("standing policy transport is invalid")
+        object.__setattr__(
+            self,
+            "endpoint",
+            canonical_endpoint(self.endpoint, self.transport),
+        )
         if self.project is not None:
             object.__setattr__(self, "project", _validate_project(self.project))
 
@@ -322,6 +423,7 @@ class RequestedBinding:
             "provider": self.provider,
             "endpoint": self.endpoint,
             "project": self.project,
+            "transport": self.transport,
         }
 
 
@@ -466,6 +568,8 @@ def _matching_record(
         if record.provider != requested.provider:
             continue
         if record.endpoint != requested.endpoint:
+            continue
+        if record.transport != requested.transport:
             continue
         if record.project is not None and record.project != requested.project:
             continue
@@ -736,13 +840,23 @@ def _validate_records(data: object) -> tuple[PolicyRecord, ...]:
         project = entry.get("project")
         if "project" in entry and type(project) is not str:
             raise ClaudePolicyError("standing policy project is invalid")
+        transport = entry.get("transport", "https")
+        if type(transport) is not str:
+            raise ClaudePolicyError("standing policy transport is invalid")
         record = PolicyRecord(
             model=entry["model"],
             provider=entry["provider"],
             endpoint=entry["endpoint"],
             project=project,
+            transport=transport,
         )
-        key = (record.model, record.provider, record.endpoint, record.project)
+        key = (
+            record.model,
+            record.provider,
+            record.endpoint,
+            record.project,
+            record.transport,
+        )
         if key in seen:
             raise ClaudePolicyError("standing policy has duplicate records")
         seen.add(key)

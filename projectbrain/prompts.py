@@ -411,8 +411,7 @@ def settings(root: Path, config: Config, lower: Selection | None = None) -> Conf
     inherited = lower or Selection()
     override, next_harness = choose_harness(config.harness, inherited)
     if next_harness == HARNESS_CLAUDE:
-        print(literal("Claude Code CLI curation is unavailable: endpoint and model "
-                      "enforcement are unverified."))
+        print(literal(CLAUDE_CURATION_UNAVAILABLE))
     if next_harness != "hermes" and config.provider:
         print(literal(f"Warning: the Hermes provider {config.provider} is Hermes-only."))
         label = HARNESS_LABELS.get(next_harness, next_harness)

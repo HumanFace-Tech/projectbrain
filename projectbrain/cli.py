@@ -11,6 +11,7 @@ from types import ModuleType
 
 from . import __version__, inbox_journal, sensitivity_publish, sensitivity_review
 from .claude_policy import (
+    PreparedBinding,
     RequestedBinding,
     load_standing_policy,
     prepare_binding,
@@ -618,12 +619,14 @@ def review_command(args: argparse.Namespace, root: Path) -> int:
 
 def claude_pre_dispatch_check(
     root: Path, selection: Selection, args: argparse.Namespace
-) -> None:
-    """Check one explicit requested binding before any Claude dispatch attempt.
+) -> PreparedBinding:
+    """Check one explicit requested binding before a Claude dispatch attempt.
 
-    This is a pre-dispatch policy check only. A matching request is a label
-    transcript, never proof of the actual model or destination a future
-    Claude process would use, so the caller still refuses dispatch.
+    The binding must exactly match a record in the pinned standing policy for
+    the selected model, provider, endpoint transport and this project path.
+    The returned binding is prepared and revalidated but is not authorization
+    on its own; dispatch revalidates it again and enforces the destination and
+    model through the CLI-owned loopback route.
     """
     if (
         args.claude_policy is None
@@ -638,14 +641,21 @@ def claude_pre_dispatch_check(
             "Claude run requires an explicitly selected model (no inherited/default model)"
         )
     policy = load_standing_policy(args.claude_policy)
+    transport = (
+        "local-http"
+        if args.claude_endpoint.lower().startswith("http://")
+        else "https"
+    )
     requested = RequestedBinding(
         model=selection.model,
         provider=args.claude_provider,
         endpoint=args.claude_endpoint,
         project=str(root),
+        transport=transport,
     )
     prepared = prepare_binding(policy, requested)
     prepared.revalidate()
+    return prepared
 
 
 def execute(args: argparse.Namespace) -> int:
@@ -787,9 +797,9 @@ def execute(args: argparse.Namespace) -> int:
             option is not None for option in claude_options
         ):
             raise ProjectBrainError("Claude policy options require --harness claude")
+        binding = None
         if selection.harness == "claude" and args.run and args.yes:
-            claude_pre_dispatch_check(root, selection, args)
-            raise ProjectBrainError(CLAUDE_CURATION_UNAVAILABLE)
+            binding = claude_pre_dispatch_check(root, selection, args)
         plan = curation_plan(root, args.mode, config)
         if plan.review:
             print(literal_text(plan.review))
@@ -807,7 +817,9 @@ def execute(args: argparse.Namespace) -> int:
         if not args.yes and not confirm("Run this curation plan?"):
             print("Cancelled.")
             return 0
-        return run_curation(plan, confirmed=True)
+        if selection.harness == "claude" and binding is None:
+            binding = claude_pre_dispatch_check(root, selection, args)
+        return run_curation(plan, confirmed=True, claude_binding=binding)
     return 0
 
 

@@ -137,7 +137,15 @@ class ClaudePolicyCliCase(ProjectCase):
                 side_effect=guarded_run,
             ) as spawn,
         ):
+            run.return_value = 0
             yield marker, claude_config, run, spawn
+
+    def assert_no_harness_spawned(self, spawn: object) -> None:
+        for call in spawn.call_args_list:
+            argv = call.args[0] if call.args else []
+            self.assertNotIn(
+                argv[0] if argv else None, {"claude", "opencode", "hermes"}
+            )
 
     def assert_no_side_effects(
         self,
@@ -162,7 +170,7 @@ class ClaudePolicyCliCase(ProjectCase):
 
 
 class ClaudePolicyPreDispatchTests(ClaudePolicyCliCase):
-    def test_matching_policy_still_refuses_unavailable_without_side_effects(self) -> None:
+    def test_matching_policy_reaches_dispatch_without_launching_outside_the_route(self) -> None:
         self.init()
         self.write("README.md", "# Project\n")
         policy = self.write_policy()
@@ -175,12 +183,19 @@ class ClaudePolicyPreDispatchTests(ClaudePolicyCliCase):
                 "--run", "--yes",
             )
 
-        self.assertEqual(code, 1, output)
-        self.assertIn(CLAUDE_CURATION_UNAVAILABLE, output)
-        self.assertNotIn("authorized", output.lower())
-        self.assert_no_side_effects(marker, claude_config, run, spawn)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(CLAUDE_CURATION_UNAVAILABLE, output)
+        self.assertEqual(run.call_count, 1)
+        self.assertIsNotNone(run.call_args.kwargs.get("claude_binding"))
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.root / ".projectbrain.lock").exists())
+        self.assertEqual(
+            list(self.root.glob(f"{CURATION_MANIFEST_PREFIX}*")), []
+        )
+        self.assertFalse(claude_config.exists())
+        self.assert_no_harness_spawned(spawn)
 
-    def test_matching_config_model_and_project_is_accepted_before_refusal(self) -> None:
+    def test_matching_config_model_and_project_reaches_dispatch(self) -> None:
         from projectbrain.repository import Config
 
         self.init(Config(harness="claude", model=POLICY_MODEL))
@@ -194,9 +209,16 @@ class ClaudePolicyPreDispatchTests(ClaudePolicyCliCase):
                 "--run", "--yes",
             )
 
-        self.assertEqual(code, 1, output)
-        self.assertIn(CLAUDE_CURATION_UNAVAILABLE, output)
-        self.assert_no_side_effects(marker, claude_config, run, spawn)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(CLAUDE_CURATION_UNAVAILABLE, output)
+        self.assertEqual(run.call_count, 1)
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.root / ".projectbrain.lock").exists())
+        self.assertEqual(
+            list(self.root.glob(f"{CURATION_MANIFEST_PREFIX}*")), []
+        )
+        self.assertFalse(claude_config.exists())
+        self.assert_no_harness_spawned(spawn)
 
     def test_missing_policy_flags_refuse_before_dispatch(self) -> None:
         self.init()
@@ -388,10 +410,13 @@ class ClaudePolicyPreDispatchTests(ClaudePolicyCliCase):
                         *self.claude_flags(policy),
                         "--run", "--yes",
                     )
-                    self.assertEqual(code, 1, output)
-                    self.assertIn(CLAUDE_CURATION_UNAVAILABLE, output)
+                    self.assertEqual(code, 0, output)
                     self.assertNotIn("standing policy", output)
-            self.assert_no_side_effects(marker, claude_config, run, spawn)
+                    self.assertNotIn(CLAUDE_CURATION_UNAVAILABLE, output)
+            self.assertEqual(run.call_count, 2)
+            self.assertFalse(marker.exists())
+            self.assertFalse(claude_config.exists())
+            self.assert_no_harness_spawned(spawn)
 
     def test_project_control_and_noncanonical_values_refuse(self) -> None:
         self.root = self.base / "project with spaces"
@@ -538,11 +563,14 @@ class ClaudePolicyPreDispatchTests(ClaudePolicyCliCase):
                 *self.claude_flags(policy),
                 "--run", "--yes",
             )
-            self.assertEqual(code, 1, output)
-            self.assertIn(CLAUDE_CURATION_UNAVAILABLE, output)
-            self.assert_no_side_effects(
-                marker, claude_config, run, spawn, baseline
-            )
+            self.assertEqual(code, 0, output)
+            self.assertNotIn(CLAUDE_CURATION_UNAVAILABLE, output)
+            self.assertEqual(run.call_count, 1)
+            run.reset_mock()
+            self.assert_run_history_unchanged(baseline)
+            self.assertFalse(marker.exists())
+            self.assertFalse((self.root / ".projectbrain.lock").exists())
+            self.assert_no_harness_spawned(spawn)
 
             code, output = self.cli(
                 "curate", "initial",

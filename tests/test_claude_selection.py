@@ -19,7 +19,7 @@ from test_projectbrain import ProjectCase
 
 from projectbrain import prompts
 from projectbrain.cli import parser
-from projectbrain.curation import CLAUDE_CURATION_UNAVAILABLE, curation_plan
+from projectbrain.curation import curation_plan
 from projectbrain.errors import ProjectBrainError
 from projectbrain.global_config import (
     Layer,
@@ -234,7 +234,7 @@ class ClaudePrecedenceTests(ProjectCase):
         )
         self.assertIn("harness=claude (project)", output)
         self.assertIn("model=claude-sonnet-4-5 (project)", output)
-        self.assertIn("Claude Code CLI curation is unavailable", output)
+        self.assertIn("Claude Code CLI curation requires", output)
         self.assertIn("No harness was launched", output)
 
     def test_cli_configure_user_scope_claude_warns_effective_selection(self) -> None:
@@ -245,7 +245,7 @@ class ClaudePrecedenceTests(ProjectCase):
         )
         self.assertEqual(code, 0, output)
         self.assertIn("harness=claude (user)", output)
-        self.assertIn("Claude Code CLI curation is unavailable", output)
+        self.assertIn("Claude Code CLI curation requires", output)
 
     def test_cli_configure_rejects_invalid_claude_models_without_writing(self) -> None:
         self.init()
@@ -289,28 +289,32 @@ class ClaudeDispatchRefusalTests(ProjectCase):
         executable.chmod(0o755)
         return binary, marker
 
-    def test_curation_plan_refuses_claude_before_guard_or_prompt(self) -> None:
+    def test_curation_plan_for_claude_uses_headless_flags_and_guard(self) -> None:
         self.init(Config(harness="claude", model="claude-sonnet-4-5"))
         self.write("README.md", "# Project\n")
-        with (
-            patch("projectbrain.curation._model_run_guard") as guard,
-            self.assertRaises(ProjectBrainError) as caught,
-        ):
-            curation_plan(
+        with patch("projectbrain.curation._model_run_guard") as guard:
+            plan = curation_plan(
                 self.root,
                 "initial",
                 Config(harness="claude", model="claude-sonnet-4-5"),
             )
-        self.assertEqual(str(caught.exception), CLAUDE_CURATION_UNAVAILABLE)
-        self.assertIn("unavailable", str(caught.exception))
-        self.assertIn("No harness was launched", str(caught.exception))
-        guard.assert_not_called()
+        guard.assert_called_once()
+        self.assertEqual(plan.harness, "claude")
+        self.assertEqual(plan.argv[0], "claude")
+        self.assertIn("--bare", plan.argv)
+        self.assertIn("--model", plan.argv)
+        self.assertEqual(plan.argv[plan.argv.index("--model") + 1], "claude-sonnet-4-5")
+        self.assertIn("Bash,Read,Edit", plan.argv)
+        self.assertIn("dontAsk", plan.argv)
+        self.assertIn("json", plan.argv)
 
-    def test_curation_plan_refuses_claude_even_with_no_pending_work(self) -> None:
+    def test_curation_plan_for_claude_without_model_is_a_preview_only(self) -> None:
         self.init(Config(harness="claude"))
-        with self.assertRaises(ProjectBrainError) as caught:
-            curation_plan(self.root, "initial", Config(harness="claude"))
-        self.assertIn("unavailable", str(caught.exception))
+        plan = curation_plan(self.root, "initial", Config(harness="claude"))
+        self.assertTrue(plan.no_work)
+        self.assertTrue(plan.inherited_model)
+        self.assertEqual(plan.argv[0], "claude")
+        self.assertNotIn("--model", plan.argv)
 
     def test_curation_plan_unknown_harness_never_falls_through(self) -> None:
         self.init()
@@ -336,29 +340,30 @@ class ClaudeDispatchRefusalTests(ProjectCase):
             return real_run(argv, *args, **kwargs)
 
         with patch.dict(os.environ, environment):
-            for args, expected in (
-                (("curate", "initial"), "unavailable"),
+            for args, expected, code_expected in (
+                (("curate", "initial"), "Preview only", 0),
                 (
                     ("curate", "initial", "--run", "--yes"),
                     "Claude run requires --claude-policy",
+                    1,
                 ),
-                (("curate", "initial", "--run"), "unavailable"),
+                (
+                    ("curate", "initial", "--run"),
+                    "confirmation requires an interactive terminal",
+                    1,
+                ),
             ):
                 with (
                     self.subTest(args=args),
                     patch("projectbrain.cli.run_curation") as run,
-                    patch("projectbrain.cli.confirm", side_effect=AssertionError("prompted")),
-                    patch("projectbrain.cli.prompt_module", side_effect=AssertionError("prompted")),
                     patch(
                         "projectbrain.curation.subprocess.run",
                         side_effect=guarded_run,
                     ) as spawn,
                 ):
                     code, output = self.cli(*args)
-                    self.assertEqual(code, 1, output)
+                    self.assertEqual(code, code_expected, output)
                     self.assertIn(expected, output)
-                    if expected == "unavailable":
-                        self.assertIn("No harness was launched", output)
                     run.assert_not_called()
                     for call in spawn.call_args_list:
                         called_argv = call.args[0] if call.args else []
@@ -378,7 +383,7 @@ class ClaudeDispatchRefusalTests(ProjectCase):
             "init", "--harness", "claude", "--model", "claude-sonnet-4-5"
         )
         self.assertEqual(code, 0, output)
-        self.assertIn("Claude Code CLI curation is unavailable", output)
+        self.assertIn("Claude Code CLI curation requires", output)
         self.assertNotIn("opencode", output.lower())
 
     def test_cli_claude_flag_refusal_overrides_default_saved_config(self) -> None:
@@ -443,7 +448,7 @@ class ClaudeWizardTests(ProjectCase):
             load_config(self.root),
             Config(harness="claude", model="claude-sonnet-4-5"),
         )
-        self.assertIn("unavailable", self.output.getvalue())
+        self.assertIn("requires --claude-policy", self.output.getvalue())
         self.assertIn("bare Claude model name", self.text.call_args.args[0])
         self.assertEqual(
             [choice.value for choice in prompts.model_choices("claude")],
@@ -498,7 +503,7 @@ class ClaudeWizardTests(ProjectCase):
         self.write("README.md", "# Project\n")
         with (
             patch("projectbrain.prompts.run_curation") as run,
-            self.assertRaisesRegex(ProjectBrainError, "unavailable"),
+            self.assertRaisesRegex(ProjectBrainError, "requires --claude-policy"),
         ):
             prompts.curate(self.root)
         self.select.assert_not_called()

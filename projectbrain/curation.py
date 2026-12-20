@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import inbox_journal, run_history
+from . import claude_dispatch, inbox_journal, run_history
 from .discovery import discover_candidates
 from .errors import ProjectBrainError, git_run
 from .ingestion import (
@@ -58,8 +58,9 @@ HISTORY_WARNING = (
     "Warning: run history update failed; curation outcome is unchanged."
 )
 CLAUDE_CURATION_UNAVAILABLE = (
-    "Claude Code CLI curation is unavailable: endpoint and model enforcement are "
-    "unverified. No harness was launched."
+    "Claude Code CLI curation requires --claude-policy, --claude-provider, "
+    "--claude-endpoint and an explicit --model; the interactive menu cannot "
+    "supply them. No harness was launched."
 )
 
 
@@ -95,6 +96,7 @@ class CurationPlan:
     review: str = ""
     message: str = ""
     input_digests: dict[str, str] = field(default_factory=dict)
+    harness: str = ""
 
 
 def _inbox_preflight(root: Path, config: Config) -> InboxPreflight:
@@ -216,9 +218,7 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
     if not (root / CONFIG_NAME).is_file():
         raise ProjectBrainError("run pb init before curate")
     harness = config.harness or "opencode"
-    if harness == "claude":
-        raise ProjectBrainError(CLAUDE_CURATION_UNAVAILABLE)
-    if harness not in {"opencode", "hermes"}:
+    if harness not in {"opencode", "hermes", "claude"}:
         raise ProjectBrainError(f"unknown harness: {harness}")
     _model_run_guard(root, config, mode)
     if config.provider and harness != "hermes":
@@ -350,13 +350,33 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
             argv.extend(["--model", config.model])
         if config.provider:
             argv.extend(["--provider", config.provider])
+    elif harness == "claude":
+        argv = [
+            "claude",
+            "--bare",
+            "-p",
+            prompt,
+            "--allowedTools",
+            claude_dispatch.ALLOWED_TOOLS,
+            "--permission-mode",
+            "dontAsk",
+            "--output-format",
+            "json",
+        ]
+        if config.model:
+            argv.extend(["--model", config.model])
     else:
         raise ProjectBrainError(f"unknown harness: {harness}")
     return CurationPlan(root, mode, argv, prompt, inputs, no_work, config.model is None,
-                        input_review, message, input_digests)
+                        input_review, message, input_digests, harness=harness)
 
 
-def run_curation(plan: CurationPlan, confirmed: bool) -> int:
+def run_curation(
+    plan: CurationPlan,
+    confirmed: bool,
+    *,
+    claude_binding=None,
+) -> int:
     config = load_config(plan.root)
     if plan.mode == "inbox":
         inputs, _digests, _review = _inbox_selection(plan.root, config)
@@ -369,6 +389,8 @@ def run_curation(plan: CurationPlan, confirmed: bool) -> int:
         return 0
     if not confirmed:
         raise ProjectBrainError("curation requires explicit consent")
+    if plan.harness == "claude" and claude_binding is None:
+        raise ProjectBrainError(CLAUDE_CURATION_UNAVAILABLE)
     for relative_path, expected_digest in plan.input_digests.items():
         verify_input_digest(plan.root, relative_path, expected_digest)
     with curation_lock(plan.root):
@@ -396,13 +418,36 @@ def run_curation(plan: CurationPlan, confirmed: bool) -> int:
                 env["PWD"] = str(plan.root)
                 started_at_ms = time.time_ns() // 1_000_000
                 outcome = "partial"
-                try:
-                    result = subprocess.run(argv, cwd=plan.root, env=env, check=False)
-                    code = result.returncode
-                except OSError as exc:
-                    print(f"Harness launch failed: {exc}")
-                    code = 1
-                    outcome = "failure"
+                if plan.harness == "claude":
+                    dispatched = claude_dispatch.run_dispatch(
+                        plan.root,
+                        prompt,
+                        claude_binding,
+                        executable=argv[0],
+                    )
+                    if dispatched.reported_models:
+                        print(literal_text(
+                            "Upstream reported model: "
+                            + ", ".join(dispatched.reported_models)
+                        ))
+                    if dispatched.forwarded == 0 or dispatched.refused:
+                        print(literal_text(
+                            f"Approved Claude route: {dispatched.forwarded} "
+                            f"forwarded, {dispatched.refused} refused."
+                        ))
+                    if not dispatched.ok:
+                        print(literal_text(f"Claude dispatch: {dispatched.reason}"))
+                    code = 0 if dispatched.ok else 1
+                    if not dispatched.ok:
+                        outcome = "failure"
+                else:
+                    try:
+                        result = subprocess.run(argv, cwd=plan.root, env=env, check=False)
+                        code = result.returncode
+                    except OSError as exc:
+                        print(f"Harness launch failed: {exc}")
+                        code = 1
+                        outcome = "failure"
             finally:
                 manifest.unlink(missing_ok=True)
             issues = validate(plan.root)
