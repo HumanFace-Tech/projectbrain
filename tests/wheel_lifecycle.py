@@ -152,8 +152,8 @@ def verify(fixture: bool) -> None:
         assert all(call["pwd"] == str(repo) for call in calls)
         assert calls[1]["argv"][1:4] == ["chat", "--oneshot", "-q"]
         assert "--dir" not in calls[1]["argv"]
-        assert calls[0]["argv"][1:3] == ["run", "--dir"]
-        assert calls[0]["argv"][calls[0]["argv"].index("--dir") + 1] == str(repo)
+        assert calls[0]["argv"][1:2] == ["run"]
+        assert "--dir" not in calls[0]["argv"]
         assert not list(repo.glob(".projectbrain-curation-*"))
         print(f"Wheel assets, declared prompt dependencies, installed inline selection and CLI lifecycle passed ({'fixture' if fixture else 'bundled'} assets).")
 

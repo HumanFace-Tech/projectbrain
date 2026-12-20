@@ -22,7 +22,7 @@
 
 ## 4. Integration
 
-- [ ] 4.1 Run applicable offline tests, wheel lifecycle, lint, diff checks and strict OpenSpec validation against the exact release snapshot; record remaining unverified behavior.
+- [x] 4.1 Run applicable offline tests, wheel lifecycle, lint, diff checks and strict OpenSpec validation against the exact release snapshot; record remaining unverified behavior. Evidence: at `9fee572` plus the test-alignment commit, `python -m unittest discover -s tests` ran 1,904 tests with 15 failures and 15 skips; the 15 failures are `tests/test_isolated_opencode_probe.py`, which fail identically on earlier clean trees (environment). `ruff check projectbrain tests` and `git diff --check` passed, `openspec validate --all --strict` passed (3 changes), and `tests/wheel_lifecycle.py` passed for bundled assets. Tests aligned with `opencode run` no longer taking `--dir` and with the new Claude message text. Not verified: a real Claude Code profile install/migration, live model quality, remote freshness, and a built PEX artifact (CPython 3.11 only).
 
 ## Execution and handoff
 

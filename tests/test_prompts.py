@@ -754,7 +754,7 @@ class AdvertisedModelPickerTests(ProjectCase):
         code, output = self.cli("curate", "initial")
         self.assertEqual(code, 0)
         self.assertIn(
-            f"Preview: opencode run --dir {self.root} --model openrouter/Anthropic/claude-3.5-sonnet",
+            "Preview: opencode run --model openrouter/Anthropic/claude-3.5-sonnet",
             output,
         )
 

@@ -150,7 +150,7 @@ class CliOnboardingSnippetTests(OnboardingSnippetCase):
         self.assertEqual(code, 0, output)
         self.assertIn("Dry run; no files created.", output)
         self.assertNotIn("Native Claude Code: /curate.", output)
-        self.assertNotIn("Claude Code CLI curation is unavailable", output)
+        self.assertNotIn("Claude Code CLI curation runs only with an approved --claude-policy binding", output)
         self.assertFalse((self.home / ".claude").exists())
 
     def test_explicit_init_shows_guidance_without_touching_instructions(self) -> None:
@@ -240,7 +240,7 @@ class WizardOnboardingSnippetTests(OnboardingSnippetCase):
         output = self.output.getvalue()
         self.assertIn("Cancelled.", output)
         self.assertNotIn("Native Claude Code: /curate.", output)
-        self.assertNotIn("Claude Code CLI curation is unavailable", output)
+        self.assertNotIn("Claude Code CLI curation runs only with an approved --claude-policy binding", output)
         self.assertFalse((self.home / ".claude").exists())
         self.assertEqual(self.instruction_state(), state)
 
@@ -249,8 +249,8 @@ class WizardOnboardingSnippetTests(OnboardingSnippetCase):
         self.assertEqual(prompts.install(self.home), 0)
         output = self.output.getvalue()
         self.assertIn("Native Claude Code: /curate.", output)
-        self.assertIn("Claude Code CLI curation is unavailable; pb configure may select it, "
-                      "but no harness will be launched.", output)
+        self.assertIn("Claude Code CLI curation runs only with an approved --claude-policy "
+                      "binding; no harness is launched without it.", output)
         self.assertIn("Select your model in Claude Code before native curation.", output)
         self.assertIn(guidance_text(), output)
         self.assertTrue((self.home / ".claude/skills/curate/SKILL.md").is_file())
@@ -263,7 +263,7 @@ class WizardOnboardingSnippetTests(OnboardingSnippetCase):
         output = self.output.getvalue()
         self.assertIn("already installed and up to date", output)
         self.assertNotIn("Native Claude Code: /curate.", output)
-        self.assertNotIn("Claude Code CLI curation is unavailable", output)
+        self.assertNotIn("Claude Code CLI curation runs only with an approved --claude-policy binding", output)
         self.assertNotIn(guidance_text(), output)
         self.confirm.assert_not_called()
 
@@ -279,7 +279,7 @@ class WizardOnboardingSnippetTests(OnboardingSnippetCase):
         output = self.output.getvalue()
         self.assertIn("Refusing to overwrite differing files", output)
         self.assertNotIn("Native Claude Code: /curate.", output)
-        self.assertNotIn("Claude Code CLI curation is unavailable", output)
+        self.assertNotIn("Claude Code CLI curation runs only with an approved --claude-policy binding", output)
         self.assertEqual({path for path in profile.rglob("*") if path.is_file()}, {conflict})
         self.confirm.assert_not_called()
 
@@ -291,7 +291,7 @@ class WizardOnboardingSnippetTests(OnboardingSnippetCase):
         output = self.output.getvalue()
         self.assertIn(guidance_text(), output)
         self.assertIn("Native Claude Code: /curate.", output)
-        self.assertIn("Claude Code CLI curation is unavailable", output)
+        self.assertIn("Claude Code CLI curation runs only with an approved --claude-policy binding", output)
         self.assertTrue((self.home / ".config/opencode/commands/curate.md").is_file())
         self.assertTrue((self.home / ".claude/skills/curate/SKILL.md").is_file())
 
