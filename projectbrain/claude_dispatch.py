@@ -83,6 +83,7 @@ class DispatchOutcome:
     upstream_statuses: tuple[int, ...] = ()
     reported_models: tuple[str, ...] = ()
     usage: dict[str, object] = field(default_factory=dict)
+    report: str = ""
 
     def manifest(self) -> dict[str, object]:
         return {
@@ -94,6 +95,7 @@ class DispatchOutcome:
             "refusal_reasons": list(self.refusal_reasons),
             "upstream_statuses": list(self.upstream_statuses),
             "reported_models": list(self.reported_models),
+            "report": self.report[:800],
             "usage": dict(self.usage),
             "authoritative": False,
         }
@@ -423,7 +425,11 @@ def run_dispatch(
         forwarded, refused, statuses, models = proxy.evidence()
         parsed = _parse_result(stdout)
         usage: dict[str, object] = {}
+        report = ""
         if parsed is not None:
+            raw_result = parsed.get("result")
+            if isinstance(raw_result, str):
+                report = " ".join(raw_result.split())[:800]
             raw_usage = parsed.get("usage")
             if isinstance(raw_usage, dict):
                 for key in ("input_tokens", "output_tokens"):
@@ -438,6 +444,7 @@ def run_dispatch(
             "upstream_statuses": statuses,
             "reported_models": models,
             "usage": usage,
+            "report": report,
         }
         if code != 0:
             return DispatchOutcome(False, "Claude exited with a failure", **base)

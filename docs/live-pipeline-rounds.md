@@ -24,3 +24,11 @@ Synthetic repositories and a disposable profile only. Model per round is recorde
 - Repo: synthetic README with one architecture note and one decision; disposable HOME.
 - Result: exit 0, post-run lint passed, zero files changed. The model returned a no-change result for a one-file repo.
 - Analysis: the pipeline runs end to end with the fallback model, but the dispatch does not surface the model's result summary, so this round cannot be assessed for fact-splitting quality. Gap for the next round: surface a bounded, content-free-safe summary of the model's report, and use a richer synthetic input (multiple documents plus pending receipts) so a no-change result is not a valid answer.
+
+## Round 4 (2026-12-20) - inbox mode, report surfaced, Qwen4 via Claude dispatch
+
+- Change: `claude_dispatch` now returns a bounded, whitespace-collapsed model report (800 chars) and `pb curate` prints it after the run; tests and Ruff pass.
+- Input: synthetic repo with README, `docs/architecture.md`, `docs/operations.md` and two `pb capture` receipts; mode `inbox` (2 pending receipts).
+- Model: `example-local-model` via `pb curate inbox --harness claude` (upstream reported `Qwen4-35B-A3B`).
+- Result: exit 0, post-lint passed, no knowledge page written. The report says both receipts are "already represented" by the docs and would be acknowledged. The two captures were short paraphrases of doc sentences, so "already represented" is defensible, but the run is not a real fact-splitting test: the captures carried no new facts and the docs already stated them.
+- Analysis: (1) the captures must carry facts the docs do not already state, otherwise the model correctly concludes "already represented"; (2) the report shows the model reasoning about acknowledgment, which the prompt says is manual, and it did not write anything although the prompt asks for a reviewable diff; (3) no page was created because the docs already covered every fact, which is the wanted behaviour in principle. Next round: captures with novel, non-sensitive facts (and a doc with an outdated claim) to see whether the model writes a new page and how it splits facts.

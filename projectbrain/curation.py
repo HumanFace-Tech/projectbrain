@@ -435,6 +435,8 @@ def run_curation(
                             f"Approved Claude route: {dispatched.forwarded} "
                             f"forwarded, {dispatched.refused} refused."
                         ))
+                    if dispatched.report:
+                        print(literal_text("Model report: " + dispatched.report))
                     if not dispatched.ok:
                         print(literal_text(f"Claude dispatch: {dispatched.reason}"))
                     code = 0 if dispatched.ok else 1
