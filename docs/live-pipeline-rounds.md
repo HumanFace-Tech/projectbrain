@@ -9,3 +9,11 @@ Synthetic repositories and a disposable profile only. Model per round is recorde
 - Result: exit 1, no edits. Harness error: `Unrecognized flag: --dir in command opencode run`.
 - Analysis: `curation_plan` builds `opencode run --dir <root> --model ...`; the installed OpenCode build (`opencode --version`: opencode v2.4.2) rejects `--dir`. This is a pipeline/harness compatibility defect independent of model quality; fix the argv (or document and select the compatible binary) before the next live round.
 - Not yet tried: `opencode-go/deepseek-v4.1-flash-fast`, any variant suffix, or a different installed opencode binary.
+
+## Round 2 (2026-12-20) - argv fixed; disposable profile lacks the Go plan
+
+- Change: `curation_plan` no longer passes `--dir` to `opencode run` (the CLI runs it with `cwd=root`; installed opencode v2.4.2 rejects the flag). Tests updated (`test_projectbrain.py`, `test_curation_fake_lifecycle.py`); 67 + 4 pass, Ruff clean.
+- Run: `pb curate initial --harness opencode --model opencode-go/deepseek-v4.1-flash --run --yes` on the synthetic repo with disposable HOME/XDG (copied config + auth).
+- Result: exit 1, no edits. Harness error: `Model unavailable: opencode-go/deepseek-v4.1-flash`.
+- Analysis: `opencode models` lists the `opencode-go/*` DeepSeek models in the real environment but lists none under the disposable profile, even with the copied config and auth.json/account.json. The Go plan entitlement is not carried by those files alone (or comes from account state tied to the real data dir). Copying the whole 13 GB data dir is not acceptable for a disposable profile.
+- Next: find the minimal disposable-profile state that carries the Go plan (e.g. `opencode auth` login with a throwaway profile, or an env/key documented for the Go plan), or run the Claude Haiku side and Qwen4 as fallback meanwhile. No prompt or output-quality round has happened yet.

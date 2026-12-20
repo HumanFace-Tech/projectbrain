@@ -340,7 +340,7 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
         "Shared workflow: read the bundled workflow before curating; the boundaries above still apply.\n"
     )
     if harness == "opencode":
-        argv = ["opencode", "run", "--dir", str(root)]
+        argv = ["opencode", "run"]
         if config.model:
             argv.extend(["--model", config.model])
         argv.append(prompt)

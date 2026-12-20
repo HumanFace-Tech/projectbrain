@@ -141,7 +141,7 @@ class GenericRunCurationLifecycleTests(OfflineHarnessCase):
         self.assertEqual(recorded["manifest_data"], plan.inputs)
         argv = recorded["argv"]
         self.assertIn("run", argv)
-        self.assertEqual(argv[argv.index("--dir") + 1], str(self.root))
+        self.assertNotIn("--dir", argv)
         self.assertEqual(argv[argv.index("--model") + 1], "test/model")
         self.assertTrue(any(manifest_name in arg for arg in argv[1:]))
 

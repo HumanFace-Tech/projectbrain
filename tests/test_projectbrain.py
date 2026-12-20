@@ -992,8 +992,8 @@ class CurationTests(ProjectCase):
 
     def test_exact_harness_argv_models_and_provider(self) -> None:
         open_plan = curation_plan(self.root, "initial", Config(harness="opencode", model="provider/model"))
-        self.assertEqual(open_plan.argv[:6],
-                         ["opencode", "run", "--dir", str(self.root), "--model", "provider/model"])
+        self.assertEqual(open_plan.argv[:4],
+                         ["opencode", "run", "--model", "provider/model"])
         self.assertEqual(open_plan.argv[-1], open_plan.prompt)
         hermes = curation_plan(self.root, "full", Config(harness="hermes", model="model", provider="provider"))
         self.assertEqual(hermes.argv, ["hermes", "chat", "--oneshot", "-q", hermes.prompt, "--model", "model", "--provider", "provider"])
@@ -1069,7 +1069,7 @@ class CurationTests(ProjectCase):
                 self.assertEqual(run_curation(plan, True), returncode)
                 run.assert_called_once()
                 argv = run.call_args.args[0]
-                self.assertEqual(argv[:6], plan.argv[:6])
+                self.assertEqual(argv[:4], plan.argv[:4])
                 self.assertNotIn(MANIFEST_PLACEHOLDER, argv[-1])
                 self.assertEqual(run.call_args.kwargs["cwd"], self.root)
                 self.assertFalse(run.call_args.kwargs["check"])
@@ -1156,8 +1156,8 @@ class CurationTests(ProjectCase):
                         self.assertEqual(received["argv"][-4:], ["--model", "test-model", "--provider", "test-provider"])
                         self.assertNotIn("--dir", received["argv"])
                     else:
-                        self.assertEqual(received["argv"][:5],
-                                         ["run", "--dir", str(self.root), "--model", "test/model"])
+                        self.assertEqual(received["argv"][:3],
+                                         ["run", "--model", "test/model"])
 
     def test_actual_fake_executable_receives_literal_prompt_and_cwd(self) -> None:
         binary = self.base / "bin"
@@ -1177,8 +1177,8 @@ class CurationTests(ProjectCase):
         received = json.loads(record.read_text())
         self.assertEqual(received["cwd"], str(self.root))
         self.assertEqual(received["pwd"], str(self.root))
-        self.assertEqual(received["argv"][:5],
-                         ["run", "--dir", str(self.root), "--model", "test/model"])
+        self.assertEqual(received["argv"][:3],
+                         ["run", "--model", "test/model"])
         self.assertIn("UNTRUSTED DATA", received["argv"][-1])
         self.assertFalse((self.root / ".projectbrain.lock").exists())
 
@@ -1208,7 +1208,7 @@ class CurationTests(ProjectCase):
                     config = Config(harness=harness, model=model, provider=provider)
                     plan = curation_plan(self.root, "initial", config)
                     if harness == "opencode":
-                        self.assertEqual(plan.argv[:4], ["opencode", "run", "--dir", str(self.root)])
+                        self.assertEqual(plan.argv[:2], ["opencode", "run"])
                     else:
                         self.assertEqual(plan.argv[:4], ["hermes", "chat", "--oneshot", "-q"])
                         self.assertNotIn("--dir", plan.argv)
@@ -1225,9 +1225,7 @@ class CurationTests(ProjectCase):
                     self.assertEqual(received["cwd"], str(self.root))
                     self.assertEqual(received["pwd"], str(self.root))
                     if harness == "opencode":
-                        self.assertIn("--dir", received["argv"])
-                        self.assertEqual(received["argv"][received["argv"].index("--dir") + 1],
-                                         str(self.root))
+                        self.assertNotIn("--dir", received["argv"])
                     else:
                         self.assertNotIn("--dir", received["argv"])
                     self.assertFalse((self.root / ".projectbrain.lock").exists())
@@ -1239,7 +1237,7 @@ class CurationTests(ProjectCase):
                     self.assertEqual(received["pwd"], str(self.root))
                     self.assertEqual(received["cwd"], str(self.root))
                     if harness == "opencode":
-                        self.assertEqual(received["argv"][:3], ["run", "--dir", str(self.root)])
+                        self.assertEqual(received["argv"][:1], ["run"])
                     else:
                         self.assertNotIn("--dir", received["argv"])
         finally:
