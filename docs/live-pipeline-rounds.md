@@ -53,3 +53,9 @@ Synthetic repositories and a disposable profile only. Model per round is recorde
 - Command: same synthetic repo/inbox input as rounds 5-6, `pb curate inbox --harness claude --model example-local-model ... --run --yes`, disposable HOME. Upstream `Qwen4-35B-A3B`, exit 0, post-lint clean.
 - Result: no page written, but each capture now carries a named reason in the printed report: `capture-52702d9b` = **Unresolved: contradiction** (README still says SQLite; no source/ADR to resolve the claim); `capture-c50b3f5e` = **Unresolved: unverified** (no nightly-job config or retry code in the repo). Both left pending, citations kept in `knowledge/curation-log.md`, lint 0 issues.
 - Assessment against the done criterion: round 7 passes the "page or named refusal reason per capture" rule (1 of 3 consecutive rounds). The refusals are reasonable for this input: the synthetic repo has no code to confirm either claim.
+
+## Round 8 (2026-12-20) - same input, no code change, Qwen4
+
+- Command: identical to round 7 (`pb curate inbox --harness claude --model example-local-model ... --run --yes`, same synthetic repo and disposable HOME). Upstream `Qwen4-35B-A3B`, exit 0, post-lint clean.
+- Result: no page; the printed per-capture table is complete: `capture-52702d9b` = **unresolved: contradiction** (README still says SQLite; no source/ADR), `capture-c50b3f5e` = **unresolved: unverified** (no nightly job, scheduler config or retry logic in the repo); both "not eligible for acknowledgment" and left pending; curator-log already holds the citations, no new log entry (model judged the evidence byte-identical to prior entries and said a no-change result is valid when evidence is unchanged — a reasonable reading, though round 6's prompt wording was meant to require a named reason, which it gave).
+- Assessment: round 8 passes the rule (named refusal reason per capture) -> 2 of 3 consecutive rounds. No code or prompt change this round.
