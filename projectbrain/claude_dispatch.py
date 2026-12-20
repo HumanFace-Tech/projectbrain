@@ -74,7 +74,7 @@ _ENV_PASSTHROUGH = ("PATH", "LANG", "LC_ALL", "TZ")
 
 @dataclass(frozen=True)
 class DispatchOutcome:
-    """Content-free result of one guarded Claude dispatch."""
+    """Result of one guarded Claude dispatch; `report` is bounded model text."""
 
     ok: bool
     reason: str = ""

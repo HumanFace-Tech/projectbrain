@@ -14,7 +14,7 @@ Use a disposable worktree or a container for model-backed curation when you need
 
 ## Models, endpoints, and credentials
 
-The CLI invokes `opencode run` or finite `hermes chat --oneshot -q ...`. It does not make direct API requests, store credentials, or verify endpoint trust. Configure provider keys, local models, and custom endpoints through the harness. Review the endpoint and data handling before sending project content to a remote service. Use an explicitly trusted local or remote endpoint, including any LlamaSwap route, and keep secrets out of `.projectbrain.toml`, captures, knowledge, and Git.
+The CLI invokes `opencode run`, finite `hermes chat --oneshot -q ...`, or headless `claude` through a loopback route. For Claude dispatch the CLI forwards only the approved model request to the pinned policy endpoint, so the CLI process itself opens that connection; for OpenCode and Hermes the harness does. The CLI stores no credentials or long-lived tokens, verifies no endpoint trust, and passes no ambient credential to Claude. Configure provider keys, local models, and custom endpoints through the harness. Review the endpoint and data handling before sending project content to a remote service. Use an explicitly trusted local or remote endpoint, including any LlamaSwap route, and keep secrets out of `.projectbrain.toml`, captures, knowledge, and Git.
 
 Before a CLI curation run, inspect the preview and choose a model. If CLI configuration inherits a harness default, Project Brain cannot identify the inherited endpoint, cost, or provider and warns about that uncertainty. Native commands use the active harness configuration and do not consult Project Brain's model fields.
 

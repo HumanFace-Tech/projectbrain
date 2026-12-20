@@ -1,6 +1,6 @@
 # Configuration
 
-Project Brain configuration controls the Python CLI's curation invocation and knowledge path. It does not own native OpenCode, Hermes, or Claude Code configuration. Claude Code can be selected for native use, but CLI-launched Claude Code curation is unavailable.
+Project Brain configuration controls the Python CLI's curation invocation and knowledge path. It does not own native OpenCode, Hermes, or Claude Code configuration. Claude Code can be selected for native use; CLI-launched Claude Code curation runs only with an approved standing-policy binding and the `--claude-policy`, `--claude-provider` and `--claude-endpoint` options.
 
 ## Project configuration file
 

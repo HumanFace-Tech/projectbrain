@@ -320,8 +320,8 @@ def install_command(args: argparse.Namespace) -> int:
                 print(console_text(literal_text(f"Backup manifest: {result.manifest}")))
         if harness == "claude":
             print("Next: pb init. Native Claude Code: /curate. "
-                  "Claude Code CLI curation is unavailable; pb configure may select it, "
-                  "but no harness will be launched.")
+                  "Claude Code CLI curation runs only with an approved --claude-policy binding; "
+                  "no harness is launched without it.")
             print("Select your model in Claude Code before native curation.")
         for line in guidance_lines():
             print(literal_text(line))
@@ -343,8 +343,8 @@ def install_command(args: argparse.Namespace) -> int:
     print(f"Installed {len(created)} files. Native provider/permission configuration is managed by the harness.")
     if harness == "claude":
         print("Next: pb init. Native Claude Code: /curate. "
-              "Claude Code CLI curation is unavailable; pb configure may select it, "
-              "but no harness will be launched.")
+              "Claude Code CLI curation runs only with an approved --claude-policy binding; "
+              "no harness is launched without it.")
         print("Select your model in Claude Code before native curation.")
     else:
         print("Next: pb init; pb configure --harness " + harness + "; pb curate initial (preview).")

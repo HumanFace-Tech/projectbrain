@@ -191,8 +191,8 @@ def install(home: Path | None = None) -> int:
     print(f"Installed {created} files. Native provider/permission settings remain harness-managed.")
     if any(plan.harness == HARNESS_CLAUDE for plan in plans):
         print("Next: pb init. Native Claude Code: /curate. "
-              "Claude Code CLI curation is unavailable; pb configure may select it, "
-              "but no harness will be launched.")
+              "Claude Code CLI curation runs only with an approved --claude-policy binding; "
+              "no harness is launched without it.")
         print("Select your model in Claude Code before native curation.")
     for line in guidance_lines():
         print(literal(line))
@@ -246,8 +246,8 @@ def harness_choices(scope_harness: str | None, lower: Selection) -> list[questio
     choices.append(questionary.Choice("Hermes", value=HARNESS_HERMES))
     choices.append(questionary.Choice(
         "Claude Code", value=HARNESS_CLAUDE,
-        description=("Select Claude Code for this scope; CLI curation is unavailable "
-                     "until endpoint and model enforcement are verified"),
+        description=("Select Claude Code for this scope; CLI curation needs an approved policy "
+                     "binding and explicit flags."),
     ))
     if scope_harness:
         choices.append(questionary.Choice(
