@@ -17,3 +17,10 @@ Synthetic repositories and a disposable profile only. Model per round is recorde
 - Result: exit 1, no edits. Harness error: `Model unavailable: opencode-go/deepseek-v4.1-flash`.
 - Analysis: `opencode models` lists the `opencode-go/*` DeepSeek models in the real environment but lists none under the disposable profile, even with the copied config and auth.json/account.json. The Go plan entitlement is not carried by those files alone (or comes from account state tied to the real data dir). Copying the whole 13 GB data dir is not acceptable for a disposable profile.
 - Next: find the minimal disposable-profile state that carries the Go plan (e.g. `opencode auth` login with a throwaway profile, or an env/key documented for the Go plan), or run the Claude Haiku side and Qwen4 as fallback meanwhile. No prompt or output-quality round has happened yet.
+
+## Round 3 (2026-12-20) - local Qwen4 fallback via Claude dispatch
+
+- Model: `example-local-model` through `pb curate initial --harness claude` (Claude Code 2.1.353, loopback policy route, `local-http` policy), upstream reported `Qwen4-35B-A3B`.
+- Repo: synthetic README with one architecture note and one decision; disposable HOME.
+- Result: exit 0, post-run lint passed, zero files changed. The model returned a no-change result for a one-file repo.
+- Analysis: the pipeline runs end to end with the fallback model, but the dispatch does not surface the model's result summary, so this round cannot be assessed for fact-splitting quality. Gap for the next round: surface a bounded, content-free-safe summary of the model's report, and use a richer synthetic input (multiple documents plus pending receipts) so a no-change result is not a valid answer.
