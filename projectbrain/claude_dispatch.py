@@ -97,7 +97,7 @@ class DispatchOutcome:
             "refusal_reasons": list(self.refusal_reasons),
             "upstream_statuses": list(self.upstream_statuses),
             "reported_models": list(self.reported_models),
-            "report": self.report[:800],
+            "report": self.report[:6000],
             "usage": dict(self.usage),
             "authoritative": False,
         }
@@ -479,7 +479,7 @@ def run_dispatch(
         if parsed is not None:
             raw_result = parsed.get("result")
             if isinstance(raw_result, str):
-                report = " ".join(raw_result.split())[:800]
+                report = " ".join(raw_result.split())[:6000]
             raw_usage = parsed.get("usage")
             if isinstance(raw_usage, dict):
                 for key in ("input_tokens", "output_tokens"):

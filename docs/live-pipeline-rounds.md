@@ -46,3 +46,10 @@ Synthetic repositories and a disposable profile only. Model per round is recorde
 - Command: same synthetic repo as round 5 (SQLite-claiming README, two novel captures), `pb curate inbox --harness claude --model example-local-model ... --run --yes`, disposable HOME. Model: upstream `Qwen4-35B-A3B`.
 - Result: exit 0, post-lint clean, still no knowledge page. The bounded report excerpt says both captures remain pending and the only change was an appended curation-log addendum. Named per-capture reasons could not be confirmed: the printed report is capped at 800 characters, so the tail with the per-capture outcomes was cut.
 - Analysis: the existing Claude report cap hides the very evidence the round asks for; also the model still chooses "leave pending + log" over writing a page. Next fix inside the existing modules: let the report cap split per input (or raise the cap for the printed report only) and print the per-capture outcome table; the round is not yet meeting the "page or named reason per capture" done criterion.
+
+## Round 7 (2026-12-20) - report cap raised to 6000; per-capture named reasons printed, Qwen4
+
+- Change: `claude_dispatch` report cap raised from 800 to 6000 characters (printed report and manifest field), so the per-capture outcome table survives.
+- Command: same synthetic repo/inbox input as rounds 5-6, `pb curate inbox --harness claude --model example-local-model ... --run --yes`, disposable HOME. Upstream `Qwen4-35B-A3B`, exit 0, post-lint clean.
+- Result: no page written, but each capture now carries a named reason in the printed report: `capture-52702d9b` = **Unresolved: contradiction** (README still says SQLite; no source/ADR to resolve the claim); `capture-c50b3f5e` = **Unresolved: unverified** (no nightly-job config or retry code in the repo). Both left pending, citations kept in `knowledge/curation-log.md`, lint 0 issues.
+- Assessment against the done criterion: round 7 passes the "page or named refusal reason per capture" rule (1 of 3 consecutive rounds). The refusals are reasonable for this input: the synthetic repo has no code to confirm either claim.
