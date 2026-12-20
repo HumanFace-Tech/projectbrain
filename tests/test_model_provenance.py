@@ -58,6 +58,7 @@ CONFIGURATION = Path(__file__).resolve().parents[1] / "docs" / "configuration.md
 START_NEW_SESSION_ALLOWANCES = {
     "model_catalog.py": 1,
     "knowledge_status.py": 1,
+    "claude_dispatch.py": 1,
 }
 BACKGROUND_PRIMITIVES = (
     "threading.Thread",
@@ -260,7 +261,7 @@ class UnsupportedRouteFallbackTests(ProjectCase):
     def test_start_new_session_allowance_is_exactly_one_per_diagnostic(self) -> None:
         self.assertEqual(
             START_NEW_SESSION_ALLOWANCES,
-            {"model_catalog.py": 1, "knowledge_status.py": 1},
+            {"model_catalog.py": 1, "knowledge_status.py": 1, "claude_dispatch.py": 1},
         )
         self.assertNotIn("receipt_proposal_runner.py", START_NEW_SESSION_ALLOWANCES)
         package = Path(projectbrain.__file__).parent

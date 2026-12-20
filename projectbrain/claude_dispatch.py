@@ -34,7 +34,9 @@ import http.server
 import json
 import os
 import secrets
+import selectors
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -191,9 +193,20 @@ def _make_handler(
                     supplied = authorization[7:].strip()
             if not supplied:
                 return False
-            return secrets.compare_digest(supplied, token)
+            try:
+                return secrets.compare_digest(
+                    supplied.encode("utf-8", "surrogateescape"), token.encode("ascii")
+                )
+            except (UnicodeError, TypeError):
+                return False
 
         def do_POST(self) -> None:
+            try:
+                self._post()
+            except (ValueError, OSError, TypeError):
+                self._refuse(400, "malformed", "invalid_request_error")
+
+        def _post(self) -> None:
             parts = urlsplit(self.path)
             if parts.path != _ALLOWED_PATH or parts.query not in _ALLOWED_QUERIES:
                 self._refuse(403, "path", "permission_error")
@@ -240,7 +253,7 @@ def _make_handler(
                 else http.client.HTTPConnection
             )
             connection = connection_class(
-                host, port, timeout=UPSTREAM_TIMEOUT_SECONDS
+                host, port, timeout=getattr(self.server, "request_timeout", UPSTREAM_TIMEOUT_SECONDS)
             )
             try:
                 headers = {"content-type": "application/json"}
@@ -276,7 +289,8 @@ class _LoopbackServer(http.server.HTTPServer):
     """Single-threaded loopback server, served from the dispatch loop."""
 
     allow_reuse_address = False
-    timeout = 0.1
+    timeout = 0.05
+    request_queue_size = 16
 
 
 class PinningProxy:
@@ -387,7 +401,11 @@ def run_dispatch(
         ]
         try:
             policy.revalidate()
+            revalidate = getattr(policy, "revalidate_requested", None)
+            if revalidate is not None:
+                revalidate()
         except ProjectBrainError as exc:
+            proxy.close()
             return DispatchOutcome(False, str(exc))
         try:
             process = subprocess.Popen(
@@ -397,31 +415,63 @@ def run_dispatch(
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                start_new_session=True,
             )
         except OSError:
             proxy.close()
             return _outcome(False, "Claude executable could not be started", proxy, None)
         deadline = time.monotonic() + timeout
+        selector = selectors.DefaultSelector()
+        buffers = {process.stdout.fileno(): bytearray(), process.stderr.fileno(): bytearray()}
+        for stream in (process.stdout, process.stderr):
+            os.set_blocking(stream.fileno(), False)
+            selector.register(stream.fileno(), selectors.EVENT_READ)
+
+        def drain_output(wait: float) -> None:
+            for key, _mask in selector.select(timeout=wait):
+                try:
+                    chunk = os.read(key.fd, 65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    selector.unregister(key.fd)
+                else:
+                    buffers[key.fd].extend(chunk)
+
+        def stop_child() -> None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+
         try:
             while process.poll() is None:
-                if time.monotonic() > deadline:
-                    process.kill()
-                    process.wait()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    stop_child()
                     proxy.close()
                     return _outcome(False, "Claude dispatch timed out", proxy, None)
+                proxy._server.request_timeout = max(0.05, remaining)
                 proxy.handle_one()
+                drain_output(0)
             proxy.drain()
-            stdout, _stderr = process.communicate(timeout=30)
+            drain_output(0.2)
             code = process.returncode
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+        except BaseException:
+            stop_child()
             proxy.close()
-            return _outcome(False, "Claude dispatch timed out", proxy, None)
+            raise
+        finally:
+            selector.close()
         proxy.close()
+        stdout = bytes(buffers[process.stdout.fileno()]).decode("utf-8", "replace")
         forwarded, refused, statuses, models = proxy.evidence()
         parsed = _parse_result(stdout)
         usage: dict[str, object] = {}
