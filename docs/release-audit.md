@@ -29,3 +29,8 @@ All nine wheel files were downloaded from public PyPI into a project-local virtu
 - The PEX artifact was not built or smoked: `tools/build_pex.py` refuses any interpreter other than CPython 3.11, and this host has only CPython 3.12 and 3.14. The pex pin is the CPython <= 3.11 wheel.
 - Whether the built artifact contains private data was not checked against a built artifact; the repository tracks no private data and `.projectbrain-private/` is ignored.
 - The packed license texts were not copied into the artifact or an accompanying notice file; only the wheel contents were inspected.
+
+## Release inputs and docs
+
+- Tracked inputs: 229 tracked files; no tracked path under `.projectbrain-private/`, no `secrets`/`.env`/`auth.json` path, and a scan of tracked files for common key patterns (`sk-...`, `AKIA...`, `BEGIN ... PRIVATE KEY`) found nothing.
+- Docs checked against the current tree: support matrix and no-pip limits in [packaging](packaging.md), setup in [getting-started](getting-started.md), privacy and retention in [security](security.md), migration and known gaps in [roadmap](roadmap.md) and the OpenSpec tasks. Documentation-only claims rest on the tests listed in the tasks files, not on a built PEX artifact.
