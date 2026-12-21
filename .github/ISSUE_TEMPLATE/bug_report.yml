@@ -1,0 +1,52 @@
+name: Bug report
+description: Report reproducible incorrect behavior in Project Brain.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include keys, tokens, private paths, private hosts, or private project data. Use synthetic examples and redacted output only.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `pb --version`.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Ubuntu 24.04 / macOS 15 / Windows 11 (WSL2)"
+    validations:
+      required: true
+  - type: textarea
+    id: what-ran
+    attributes:
+      label: What ran
+      description: Exact command or steps that triggered the bug. Use synthetic examples.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include redacted output or errors. Remove keys, tokens, private paths, and private hosts.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context (optional)
+      description: Any other details with secrets and private data removed.
+    validations:
+      required: false

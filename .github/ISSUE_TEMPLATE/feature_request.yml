@@ -1,0 +1,37 @@
+name: Feature request
+description: Suggest an improvement or new capability for Project Brain.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use only synthetic examples and redacted output. Do not include private project knowledge, keys, private paths, or private hosts.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, and what is missing or difficult today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior or interface you want.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered (optional)
+      description: Workarounds or other approaches you tried.
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Example or context (optional)
+      description: Sanitized commands, configuration, or output using synthetic data and redacted paths/hosts.
+      render: text
+    validations:
+      required: false

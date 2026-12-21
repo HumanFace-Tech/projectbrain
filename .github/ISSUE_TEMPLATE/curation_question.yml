@@ -1,0 +1,30 @@
+name: Curation question
+description: Ask about knowledge curation, citations, or review behavior.
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use only synthetic examples and redacted output. Do not paste private project knowledge, keys, private paths, or private hosts.
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What do you want to understand about curation?
+    validations:
+      required: true
+  - type: textarea
+    id: citations
+    attributes:
+      label: Citations or sources (optional)
+      description: List public docs or sources relevant to the question. Remove private links and project details.
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Context or example (optional)
+      description: Sanitized configuration, command, or output using synthetic data and redacted paths/hosts.
+      render: text
+    validations:
+      required: false
