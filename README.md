@@ -125,6 +125,15 @@ incomplete-scan behavior.
 
 Use `python -m projectbrain <command> --help` for command-specific options. CLI modes are `initial`, `inbox`, `changes`, `lint`, and `full`. `changes` means current local uncommitted, staged, and untracked changes outside the knowledge directory. It is not a commit cursor or a complete history review. Temporary curation manifests are excluded from discovery and `changes`. Scheduling, a durable queue, and background curation are not implemented.
 
+## Exit codes
+
+- `0`: Success. This includes `--help` and `--version`, previews and `--dry-run`, installs that are already up to date or otherwise write nothing, curation with no pending work, declined confirmations, recovery with no failed entries, and clean `pb lint`.
+- `1`: Command failure. This includes `ProjectBrainError` or `OSError` reported on stderr as `pb: ...`, differing files refused by install, lint findings, any failed result in `journal recover` or `review recover`, harness launch failure, a signal-terminated harness, failed Claude dispatch, or failed post-run lint.
+- `2`: Command-line usage error from argparse, such as an unknown option or command or an invalid choice.
+- `130`: Cancellation by Ctrl+C or EOF, including an interrupted `install --migrate`.
+
+`pb curate --run` returns a positive harness exit code unchanged, so the result can be any positive value, including `2`. A signal-terminated harness or a failed post-run lint maps to `1`.
+
 ## Knowledge ownership
 
 Project knowledge lives in the project's Git repository, by default under `knowledge/`. It should synthesize and link to existing sources rather than duplicate them. Cite source paths and relevant headings. Keep proposals, accepted decisions, observed code behavior, inference, history, and unresolved conflicts distinct. A model's output is a draft to review, not an authority.
