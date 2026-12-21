@@ -156,13 +156,29 @@ not show that the shelf or the reviewed inbox state was usable. The updated
 test checks the cited shelf content and the exact journal state as separate
 results.
 
+The mock used two captures backed by the sample `parser.md`. The stand-in
+read the actual input list and checked the two statements against that file.
+Both appeared in `knowledge/concepts/parser.md`, with references to their
+evidence. Searching for each fact returned the shelf page. Lint found zero
+issues.
+
+| Mock capture | Shelf and review result | Verdict |
+| --- | --- | --- |
+| Facts are written as one JSON object per line. | Found on the parser shelf with a source citation; the exact receipt was acknowledged. | Pass |
+| A truncated line is skipped and the run exits with code 2. | Found on the same parser shelf with its documented test case; the exact receipt was acknowledged. | Pass |
+
+There were two pending receipts after the mock harness and zero after explicit
+journal acknowledgment. Both receipt files remained in place, as designed.
+The test removed its disposable Git repository and test home on exit.
+
 A separate regression test made the fake harness mark an input processed.
 Before the fix, the CLI returned success. The updated CLI reports failure
 when a selected receipt changes. It leaves the edit visible for review; it
 does not make the external harness a sandbox.
 
-The offline unit suite ran 1,905 tests with no failures and 22 skips. The
-test environment had a disposable home and no real harness on `PATH`.
+In a clean local checkout at `be4af3b`, the offline unit suite ran 1,905 tests
+with no failures and 22 skips. The test environment had a disposable home
+and no real harness on `PATH`.
 
 ## Verdict
 
