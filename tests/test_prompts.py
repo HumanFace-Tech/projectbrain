@@ -22,8 +22,10 @@ from test_projectbrain import ProjectCase
 
 from projectbrain import prompts
 from projectbrain.cli import main, prompt_module
+from projectbrain.curation import CLAUDE_CURATION_UNAVAILABLE
 from projectbrain.errors import ProjectBrainError
 from projectbrain.global_config import (
+    Selection,
     UserDefaults,
     load_user_defaults,
     save_user_defaults,
@@ -849,6 +851,227 @@ class AdvertisedModelPickerTests(ProjectCase):
         self.assertEqual(code, 130, output)
         self.assertIn("cancelled", output)
         self.assertEqual((self.root / CONFIG_NAME).read_bytes(), before)
+
+
+class DirectPromptHelperTests(ProjectCase):
+    """Direct unit tests for the public prompts.py helpers."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.output = io.StringIO()
+        self.redirect = contextlib.redirect_stdout(self.output)
+        self.redirect.__enter__()
+        self.addCleanup(self.redirect.__exit__, None, None, None)
+        self.select = self.start_prompt("select")
+        self.text = self.start_prompt("text")
+        self.confirm = self.start_prompt("confirm")
+        self.confirm.return_value.unsafe_ask.return_value = False
+        catalog = patch("projectbrain.prompts.advertised_models",
+                        side_effect=AssertionError("unexpected catalog read"))
+        catalog.start()
+        self.addCleanup(catalog.stop)
+
+    def start_prompt(self, name):
+        patcher = patch(f"questionary.{name}")
+        result = patcher.start()
+        self.addCleanup(patcher.stop)
+        return result
+
+    def fake_catalog(self, models=(), *, reason=REASON_AVAILABLE, filtered=0) -> ModelCatalog:
+        return ModelCatalog(bool(models), tuple(models), reason, status=0, filtered=filtered)
+
+    def test_effective_selection_prefers_project_file_then_user_defaults(self) -> None:
+        missing = self.base / "missing-user.toml"
+        config = Config(harness="hermes", model="local", provider="local-api")
+        self.assertEqual(
+            prompts.effective_selection(config, user_path=missing),
+            Selection(harness="hermes", model="local", provider="local-api",
+                      harness_source="project", model_source="project",
+                      provider_source="project"),
+        )
+        user_path = self.base / "user-config.toml"
+        save_user_defaults(user_path,
+                           UserDefaults(harness="hermes", model="user-model", provider="user-api"))
+        self.assertEqual(
+            prompts.effective_selection(Config(), user_path=user_path),
+            Selection(harness="hermes", model="user-model", provider="user-api",
+                      harness_source="user", model_source="user", provider_source="user"),
+        )
+
+    def test_lower_selection_uses_only_user_defaults(self) -> None:
+        missing = self.base / "missing-user.toml"
+        self.assertEqual(prompts.lower_selection(missing), Selection())
+        user_path = self.base / "user-config.toml"
+        save_user_defaults(user_path,
+                           UserDefaults(harness="hermes", model="user-model", provider="user-api"))
+        self.assertEqual(
+            prompts.lower_selection(user_path),
+            Selection(harness="hermes", model="user-model", provider="user-api",
+                      harness_source="user", model_source="user", provider_source="user"),
+        )
+
+    def test_harness_label_names_default_or_harness(self) -> None:
+        self.assertEqual(prompts.harness_label(None), "the harness default (OpenCode)")
+        self.assertEqual(prompts.harness_label("hermes"), "hermes")
+
+    def test_harness_choices_keep_and_clear_titles(self) -> None:
+        inherited = prompts.harness_choices(None, Selection(harness="hermes"))
+        self.assertIn("inherit hermes", inherited[0].title)
+        self.assertEqual(inherited[0].value, prompts.HARNESS_KEEP)
+        self.assertNotIn(prompts.HARNESS_CLEAR, [choice.value for choice in inherited])
+
+        scoped = prompts.harness_choices("hermes", Selection())
+        self.assertIn("Keep hermes for this scope", [choice.title for choice in scoped])
+        self.assertEqual(scoped[-1].value, prompts.HARNESS_CLEAR)
+        self.assertIn("inherit the harness default (OpenCode)", scoped[-1].title)
+
+    def test_choose_harness_returns_override_and_effective_harness(self) -> None:
+        self.select.return_value.unsafe_ask.return_value = "keep"
+        self.assertEqual(prompts.choose_harness(None, Selection()), (None, "opencode"))
+        self.select.return_value.unsafe_ask.return_value = "hermes"
+        self.assertEqual(prompts.choose_harness(None, Selection()), ("hermes", "hermes"))
+        self.select.return_value.unsafe_ask.return_value = "clear"
+        self.assertEqual(
+            prompts.choose_harness("hermes", Selection(harness="opencode")),
+            (None, "opencode"),
+        )
+        self.select.return_value.unsafe_ask.return_value = None
+        with self.assertRaises(prompts.Cancelled):
+            prompts.choose_harness(None, Selection())
+
+    def test_model_choices_depend_on_next_harness(self) -> None:
+        opencode = prompts.model_choices("opencode")
+        self.assertEqual([choice.value for choice in opencode],
+                         ["inherit", "advertised", "custom"])
+        for harness in ("hermes", "claude"):
+            with self.subTest(harness=harness):
+                self.assertEqual([choice.value for choice in prompts.model_choices(harness)],
+                                 ["inherit", "custom"])
+
+    def test_advertised_model_choices_lists_catalog_and_manual_entry(self) -> None:
+        catalog = self.fake_catalog(("provider/model",))
+        choices = prompts.advertised_model_choices(catalog)
+        self.assertEqual([choice.value for choice in choices],
+                         ["provider/model", "manual-entry"])
+        manual = next(choice for choice in choices if choice.value == "manual-entry")
+        self.assertIn("not verified", manual.title)
+
+    def test_ask_manual_model_strips_value_and_rejects_blank(self) -> None:
+        with patch("projectbrain.prompts.ask_text", return_value="  provider/model  ") as ask:
+            self.assertEqual(prompts.ask_manual_model("old/model"), "provider/model")
+        ask.assert_called_once()
+        self.assertEqual(ask.call_args.args[1], "old/model")
+        self.assertIn("was not verified", self.output.getvalue())
+        with patch("projectbrain.prompts.ask_text", return_value="   "):
+            self.assertIsNone(prompts.ask_manual_model(None))
+
+    def test_choose_advertised_model_selects_manual_or_raises_on_cancel(self) -> None:
+        catalog = self.fake_catalog(("provider/model",))
+        with patch("projectbrain.prompts.advertised_models", return_value=catalog):
+            self.select.return_value.unsafe_ask.return_value = "provider/model"
+            self.assertEqual(prompts.choose_advertised_model(None), "provider/model")
+            self.select.return_value.unsafe_ask.return_value = "manual-entry"
+            self.text.return_value.unsafe_ask.return_value = "typed/model"
+            self.assertEqual(prompts.choose_advertised_model(None), "typed/model")
+            self.select.return_value.unsafe_ask.return_value = None
+            with self.assertRaises(prompts.Cancelled):
+                prompts.choose_advertised_model(None)
+
+        unavailable = self.fake_catalog(reason=REASON_MISSING)
+        self.select.reset_mock()
+        self.output.seek(0)
+        self.output.truncate(0)
+        with patch("projectbrain.prompts.advertised_models", return_value=unavailable):
+            self.text.return_value.unsafe_ask.return_value = "typed/model"
+            self.assertEqual(prompts.choose_advertised_model(None), "typed/model")
+        self.select.assert_not_called()
+        self.assertIn("Advertised OpenCode models are unavailable", self.output.getvalue())
+        self.assertIn(REASON_MISSING, self.output.getvalue())
+
+    def test_choose_model_paths_and_cancellation(self) -> None:
+        self.select.return_value.unsafe_ask.return_value = "inherit"
+        self.assertIsNone(prompts.choose_model("opencode", Config()))
+        self.select.return_value.unsafe_ask.return_value = "advertised"
+        with patch("projectbrain.prompts.choose_advertised_model",
+                   return_value="provider/model") as advertised:
+            self.assertEqual(prompts.choose_model("opencode", Config(model="old/model")),
+                             "provider/model")
+        advertised.assert_called_once_with("old/model")
+        self.select.return_value.unsafe_ask.return_value = "custom"
+        self.text.return_value.unsafe_ask.return_value = "claude-model"
+        self.assertEqual(prompts.choose_model("claude", Config()), "claude-model")
+        self.assertIn("bare Claude model name", self.text.call_args.args[0])
+        self.text.return_value.unsafe_ask.return_value = "   "
+        self.assertIsNone(prompts.choose_model("claude", Config()))
+        self.select.return_value.unsafe_ask.return_value = None
+        with self.assertRaises(prompts.Cancelled):
+            prompts.choose_model("opencode", Config())
+
+    def test_choose_provider_only_prompts_for_hermes(self) -> None:
+        self.assertIsNone(prompts.choose_provider("opencode", "scope-api", "user-api"))
+        self.text.assert_not_called()
+
+        self.text.return_value.unsafe_ask.return_value = "  local-api  "
+        self.assertEqual(prompts.choose_provider("hermes", None, "user-api"), "local-api")
+        self.assertIn("inherited: user-api", self.output.getvalue())
+
+        self.text.return_value.unsafe_ask.return_value = "   "
+        self.assertIsNone(prompts.choose_provider("hermes", "scope-api", None))
+        self.assertIn("Hermes provider in this scope: scope-api", self.output.getvalue())
+        self.assertEqual(self.text.call_args.kwargs["default"], "scope-api")
+
+    def test_settings_keep_or_inherit_returns_unchanged_config(self) -> None:
+        self.select.return_value.unsafe_ask.side_effect = ["keep", "inherit"]
+        self.assertEqual(prompts.settings(self.root, Config()), Config())
+
+    def test_settings_clears_provider_when_switching_to_opencode(self) -> None:
+        config = Config(harness="hermes", model="local", provider="local-api")
+        self.select.return_value.unsafe_ask.side_effect = ["opencode", "inherit"]
+        self.confirm.return_value.unsafe_ask.return_value = False
+        self.assertIsNone(prompts.settings(self.root, config))
+        self.assertIn("Hermes provider will be cleared", self.output.getvalue())
+        self.select.return_value.unsafe_ask.side_effect = ["opencode", "inherit"]
+        self.confirm.return_value.unsafe_ask.return_value = True
+        self.assertEqual(prompts.settings(self.root, config), Config(harness="opencode"))
+
+    def test_settings_pins_inherited_hermes_when_a_model_is_chosen(self) -> None:
+        self.select.return_value.unsafe_ask.side_effect = ["keep", "custom"]
+        self.text.return_value.unsafe_ask.side_effect = ["local-model", ""]
+        self.assertEqual(
+            prompts.settings(self.root, Config(), lower=Selection(harness="hermes")),
+            Config(harness="hermes", model="local-model"),
+        )
+
+    def test_settings_prints_claude_curation_notice(self) -> None:
+        self.select.return_value.unsafe_ask.side_effect = ["claude", "inherit"]
+        self.assertEqual(prompts.settings(self.root, Config()), Config(harness="claude"))
+        self.assertIn(CLAUDE_CURATION_UNAVAILABLE, self.output.getvalue())
+
+    def test_choose_scope_accepts_project_or_user_and_rejects_other(self) -> None:
+        self.select.return_value.unsafe_ask.return_value = "project"
+        self.assertEqual(prompts.choose_scope(), "project")
+        self.select.return_value.unsafe_ask.return_value = "user"
+        self.assertEqual(prompts.choose_scope(), "user")
+        for answer in (None, "unknown"):
+            self.select.return_value.unsafe_ask.return_value = answer
+            with self.assertRaises(prompts.Cancelled):
+                prompts.choose_scope()
+
+    def test_review_settings_with_default_and_explicit_selection(self) -> None:
+        prompts.review_settings(self.root, Config())
+        output = self.output.getvalue()
+        self.assertIn("harness default (OpenCode)", output)
+        self.assertIn("inherited; provider, cost and endpoint unknown", output)
+        output = io.StringIO()
+        selection = Selection(harness="hermes", model="local-model", provider="local-api",
+                              harness_source="project", model_source="project",
+                              provider_source="user")
+        with contextlib.redirect_stdout(output):
+            prompts.review_settings(self.root, Config(), selection)
+        rendered = output.getvalue()
+        self.assertIn("hermes (project)", rendered)
+        self.assertIn("local-model (project)", rendered)
+        self.assertIn("local-api (user)", rendered)
 
 
 class RealCancellationTests(ProjectCase):
