@@ -19,11 +19,11 @@ python tests/wheel_lifecycle.py
 
 These checks use temporary repositories, homes, and fake harness executables. They do not validate semantic output from a real model or real OpenCode/Hermes permissions. The wheel test requires the test-only `build` package and network access to download Questionary 2.1.1 and its wheels into a temporary wheelhouse. It then installs the built wheel from that wheelhouse without network access and checks that Questionary is available while Textual and Rich are absent. If `python -m build` is unavailable, install the test-only dependency with `python -m pip install build`, then rerun `python tests/wheel_lifecycle.py`. These test tools do not add further runtime dependencies.
 
-The test suite currently contains 134 tests. `tests/test_install_flow_e2e.py` drives the real terminal with pexpect against disposable profiles and is skipped when pexpect is unavailable. The opt-in [curator evaluation](docs/curator-evaluation.md) adds offline preparation and fake-process checks to the test suite. Its default command makes no model call. A live run uses the native harness and inherited credentials, and it still requires human review; do not use it as a test substitute or semantic acceptance claim.
+`tests/test_install_flow_e2e.py` drives the real terminal with pexpect against disposable profiles and is skipped when pexpect is unavailable. The opt-in [curator evaluation](docs/curator-evaluation.md) adds offline preparation and fake-process checks to the test suite. Its default command makes no model call. A live run uses the native harness and inherited credentials, and it still requires human review; do not use it as a test substitute or semantic acceptance claim.
 
 Project Brain requires Questionary 2.1.1 at runtime for the inline terminal prompts. `python -m pip install .` installs the declared dependency. The module can also run from a source checkout when the package dependencies are installed. The lifecycle check uses a temporary virtual environment, fake Git repository, fake harness executables, and isolated profiles; it does not call models or touch real profiles.
 
-No Ruff or mypy configuration is declared in `pyproject.toml`. Run either only if the project later adopts it and document the configured invocation.
+CI runs the unit suite and `ruff check projectbrain tests`. Run the wheel lifecycle test locally before a release; CI does not run it.
 
 ## Changes to bundled assets
 
