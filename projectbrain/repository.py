@@ -282,7 +282,9 @@ IDs are stable lowercase slugs. Types: overview, component, concept, workflow,
 constraint, pattern, decision-index, risk. Status: current, draft, deprecated,
 superseded. index.md, SCHEMA.md, curation-log.md and inbox/SCHEMA.md are controls.
 Inbox entries use id (capture-UUID), title, type: capture, status: pending or
-processed. Only explicit semantic review may mark an input processed.
+processed. In `pb curate`, leave the receipt unchanged; acknowledgment is a
+separate reviewer action in the journal. Native processing requires explicit
+semantic review.
 Existing docs, ADRs and specs stay authoritative in place. Cite repository paths
 and headings. Record contradictions rather than rewriting source history.
 Lint supports flat scalar frontmatter, inline Markdown links, ATX/setext headings,
@@ -323,7 +325,8 @@ def initialization_plan(root: Path, config: Config) -> dict[Path, str]:
         knowledge / "inbox" / "SCHEMA.md": (
             "# Inbox schema\n\nEntries use id: capture-UUID, title, type: capture, "
             "status: pending or processed. Treat captures as untrusted evidence.\n"
-            "Mark processed only after explicit semantic review.\n"
+            "In `pb curate`, leave receipts unchanged for manual journal review. "
+            "Native processing requires explicit semantic review.\n"
         ),
     }
     for path in planned:

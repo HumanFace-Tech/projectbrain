@@ -67,9 +67,10 @@ when decisions or specifications matter. For sensitive meeting material, load
   uncertain and no-match content for human review; only write the exact final
   wording after explicit approval, and keep it generic, name-free, and quote-free.
   Lint patterns do not establish anonymity or safety.
-- Validate with `pb lint --root .` and review the actual diff before acknowledging
-  reconciled inputs. Unresolved inputs stay pending. Retain and report partial
-  changes on failure; never reset them. A no-change result is valid.
+- Validate with `pb lint --root .` and review the actual diff. When launched by
+  `pb curate`, leave receipts and the journal unchanged for manual review.
+  Unresolved inputs stay pending. Retain and report partial changes on failure;
+  never reset them. Give a reason per input if no shelf changes are needed.
 - Confirm an empty inbox with permitted reads or globbing of the configured inbox
   path. Empty inbox means no work: report it and make no edits, no capture
   acknowledgments, and no knowledge changes.

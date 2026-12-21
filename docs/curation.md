@@ -41,7 +41,12 @@ After explicit consent, the CLI takes a per-repository exclusive lock at `.proje
 
 A process failure or lint finding can leave partial knowledge edits; the CLI retains those edits and reports the failure. Review or repair them rather than resetting the worktree.
 
-The CLI validates after the harness returns. If the harness exits successfully and lint passes, the CLI still does not mark captures processed for the model. A human or curator must verify each reconciliation, inspect the diff, and update only fully reconciled capture status. The bundled workflow explicitly tells the agent to do this. The current CLI does not maintain a durable per-source semantic review cursor.
+The CLI validates after the harness returns. The CLI prompt tells the harness to draft a cited shelf page for supported facts that are not already on the shelf, report unresolved inputs, and leave the receipts and journal unchanged. A successful inbox run prints the next manual review steps. Check the original evidence and shelf diff before acknowledging a reconciled receipt through the [journal](#inbox-journal-transitions). Lint does not check whether the draft's claims are true. The CLI does not maintain a durable per-source semantic review cursor.
+
+An inbox run also fails if a selected receipt changed or became unreadable, or
+if private storage appeared during the run. The CLI does not undo those edits.
+Inspect them before treating the pending count as meaningful. This post-run
+check does not restrict what a harness can read or write while it is running.
 
 ## Local run history
 
@@ -215,8 +220,8 @@ The remedy is manual and outside the tool: move raw material out of the reposito
 
 OpenCode installs `/curate`, the `project-brain` primary agent, and the `project-brain-curator` subagent. The primary agent routes curation requests to `/curate`; capture does not dispatch the curator. The command names the curator subagent, whose mode is `subagent`. OpenCode v2 defaults a command that targets a `mode: subagent` agent to a child session when the command does not set `subagent`. The v2.5.1 check verified isolated discovery only, not command invocation, child-session execution, runtime model, or inherited permissions. The command does not pin a model.
 
-Native OpenCode and Hermes curation remain operator-managed pending Nikro's
-policy decision. Native curation bypasses the CLI guard: `/curate` and
+Native OpenCode and Hermes curation remain operator-managed pending a
+maintainer policy decision. Native curation bypasses the CLI guard: `/curate` and
 `/project-brain` do not classify the inbox or check for private storage. A
 native run can reach raw drops and private copies that the CLI would refuse.
 Prompts and inherited harness permissions are not a sandbox, and operator
@@ -252,7 +257,9 @@ pb capture --summary 'Approved durable finding' --source src/module.py
 
 Each item gets a `capture-UUID` identifier and `status: pending`. Source paths must remain in the repository and cannot point through symlinks or known secret locations. The command does not prove that the summary was approved or accurate, and it never scrapes a transcript. Keep raw conversations and private evidence outside versioned knowledge.
 
-The curator verifies claims against original evidence. It should acknowledge only fully reconciled captures, and leave a capture pending if any material claim remains unresolved. Do not mark every item processed because a model process returned zero.
+The curator drafts from original evidence. For CLI runs, the reviewer
+acknowledges only fully reconciled captures. Leave a capture pending if any
+material claim remains unresolved. A model process returning zero is not approval.
 
 ## Raw input stays out of the harness
 

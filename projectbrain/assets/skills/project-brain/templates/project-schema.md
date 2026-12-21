@@ -14,8 +14,8 @@ and `risk`. Statuses are `current`, `draft`, `deprecated`, and `superseded`.
 
 Root `index.md`, `SCHEMA.md`, `curation-log.md`, and `inbox/SCHEMA.md` are metadata
 exempt controls. Inbox items have `capture-UUID` IDs, `type: capture`, and
-`status: pending` or `processed`. Only validated semantic reconciliation permits
-acknowledgment. Keep capture bodies and unresolved items.
+`status: pending` or `processed`. In `pb curate`, leave receipts unchanged
+for manual journal review. Keep capture bodies and unresolved items.
 
 ## Canonical locations and terminology
 

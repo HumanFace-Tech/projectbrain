@@ -57,6 +57,15 @@ GUARD_SCAN_REFUSAL = (
 HISTORY_WARNING = (
     "Warning: run history update failed; curation outcome is unchanged."
 )
+INBOX_REVIEW_GUIDANCE = (
+    "Project Brain did not acknowledge receipts. Check the original evidence and shelf diff. "
+    "Before using the local journal, ignore .projectbrain-private/ in Git and finish "
+    "model-assisted work: private storage blocks later model runs.\n"
+    "For each fully reconciled receipt, use pb journal record with the path from pb capture. "
+    "Use the input_id and digest it prints with pb journal begin and pb journal acknowledge. "
+    "Acknowledgment requires --reviewed-cataloged --reviewed-citations --reviewed-semantic "
+    "--reviewed-lint --reviewed-diff."
+)
 CLAUDE_CURATION_UNAVAILABLE = (
     "Claude Code CLI curation requires --claude-policy, --claude-provider, "
     "--claude-endpoint and an explicit --model; the interactive menu cannot "
@@ -320,13 +329,17 @@ def curation_plan(root: Path, mode: str, config: Config) -> CurationPlan:
         "Only edit the configured knowledge directory. Do not rewrite source, "
         "project configuration, or authoritative documentation outside knowledge. "
         "Do not commit, push, fetch, pull, publish, or change Git configuration. "
-        "No automatic processed acknowledgment based on process success. Leave "
-        "unresolved/failed inputs pending; acknowledge only actually reviewed inputs.\n"
+        "Leave the receipt state and the journal unchanged: do not edit a capture receipt, "
+        "its status, or any journal transition. Acknowledgment is a manual reviewer step "
+        "after the run, never a model step. This applies even when an existing schema or "
+        "native workflow describes processing receipts. Leave unresolved inputs pending.\n"
         "Leave a reviewable diff and a concise report of reviewed/unresolved inputs. "
-        "For every input, either write or update a knowledge page under the configured knowledge directory "
-        "(a shelf page, not the inbox or the curation log) that states the facts it carries, with cited "
-        "evidence, or give that input a named refusal reason in the report (for example "
-        "already-on-shelf with the citing knowledge page, unverifiable, out-of-scope, or sensitive). "
+        "For every claim confirmed by original evidence and not already on the shelf, draft or update a concise "
+        "knowledge page under the configured knowledge directory "
+        "(a shelf page, not the inbox or the curation log) that states the facts the input "
+        "carries, with cited evidence from the original sources. "
+        "If you do not draft or update a page for an input, report why: "
+        "already-on-shelf with the citing knowledge page, unverifiable, out-of-scope, or sensitive. "
         "An authoritative doc outside the knowledge directory is a citation, not a shelf page; do not "
         "claim acknowledged or processed status. "
         "No change is valid only when every input carries a named reason. Run pb lint after edits.\n"
@@ -458,13 +471,25 @@ def run_curation(
                         outcome = "failure"
             finally:
                 manifest.unlink(missing_ok=True)
+            if plan.mode == "inbox":
+                try:
+                    for relative_path, expected_digest in plan.input_digests.items():
+                        verify_input_digest(plan.root, relative_path, expected_digest)
+                except ProjectBrainError:
+                    print("A selected receipt changed or became unreadable during curation. Review the diff.")
+                    code = code or 1
+                if _private_storage_present(plan.root):
+                    print("Private storage appeared during curation. Review it locally before proceeding.")
+                    code = code or 1
             issues = validate(plan.root)
             for issue in issues:
                 print(literal_text(f"{issue.severity}: {issue.path}: {issue.message}"))
             if code or issues:
                 print("Curation failed or post-run lint failed. Partial edits retained; review the diff. Inputs are not automatically acknowledged.")
             else:
-                print("Harness completed; post-run lint passed. Review the diff and semantic acknowledgments.")
+                print("Harness completed; post-run lint passed. Review the diff.")
+                if plan.mode == "inbox":
+                    print(INBOX_REVIEW_GUIDANCE)
             if outcome != "failure":
                 outcome = "success" if code == 0 and not issues else "partial"
             return code if code > 0 else (1 if code < 0 or issues else 0)

@@ -24,7 +24,7 @@ from unittest.mock import patch
 from test_projectbrain import ProjectCase
 
 from projectbrain.curation import curation_plan, run_curation
-from projectbrain.repository import CURATION_MANIFEST_PREFIX, Config
+from projectbrain.repository import CURATION_MANIFEST_PREFIX, Config, capture
 from projectbrain.run_history import read_run_history
 
 FAKE_OPENCODE = r'''#!@PYTHON@
@@ -58,6 +58,10 @@ def main():
         json.dumps(record, sort_keys=True), encoding="utf-8"
     )
     mode = os.environ.get("PB_FAKE_MODE", "success")
+    if mode == "change-receipt":
+        receipt = root / record["manifest_data"][0]
+        text = receipt.read_text(encoding="utf-8")
+        receipt.write_text(text.replace("status: pending", "status: processed"), encoding="utf-8")
     if mode in {"lint", "exit7"}:
         (root / "knowledge" / "broken.md").write_text(
             "partial edit without metadata\n", encoding="utf-8"
@@ -155,6 +159,20 @@ class GenericRunCurationLifecycleTests(OfflineHarnessCase):
         self.assertEqual(history.latest_attempt.scope, "initial")
         self.assertEqual(history.latest_attempt.input_count, 1)
         self.assertEqual(history.outcome_counts["success"], 1)
+
+    def test_inbox_reports_failure_when_harness_changes_receipt(self) -> None:
+        receipt = capture(self.root, "Approved project evidence", ["README.md"])
+        plan = curation_plan(self.root, "inbox", Config(harness="opencode", model="test/model"))
+        output = io.StringIO()
+        with self.fake_env("change-receipt"), contextlib.redirect_stdout(output):
+            code = run_curation(plan, confirmed=True)
+        self.assertEqual(code, 1)
+        self.assertIn("A selected receipt changed", output.getvalue())
+        self.assertNotIn("pb journal acknowledge", output.getvalue())
+        self.assertIn("status: processed", receipt.read_text(encoding="utf-8"))
+        self.assertEqual(self.manifest_paths(), [])
+        self.assertFalse((self.root / ".projectbrain.lock").exists())
+        self.assertEqual(read_run_history(self.root).outcome_counts["partial"], 1)
 
     def test_post_lint_failure_keeps_edits_records_partial_and_cleans_up(
         self,

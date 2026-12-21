@@ -112,13 +112,15 @@ or names mentioned in the input.
 ## Acknowledge last
 
 First complete reconciliation, deterministic lint, semantic review, and actual
-diff inspection. Then change only fully reconciled captures to `processed` and
-record their IDs, outcomes, and destination pages in a concise curation-log entry
-when useful. An already-represented input may be acknowledged after verifying the
-existing statement and citations; no duplicate page is needed.
+diff inspection. In `pb curate`, leave every receipt and the journal unchanged.
+Report which captures are ready for a reviewer to acknowledge in the journal.
+Only in native curation under explicit review, change fully reconciled captures
+to `processed`. Record their IDs, outcomes, and destination pages in a concise
+curation-log entry when useful. Verify the existing statement and citations
+before reporting an input as already represented; no duplicate page is needed.
 
 Run lint and inspect the final diff again after metadata/log changes. If this
-step fails, leave this run's affected acknowledgments pending and report partial
+step fails, leave this run's affected inputs pending and report partial
 work. Never batch-mark inputs processed because a harness exited successfully.
 Do not change previously processed items merely because this run fails.
 

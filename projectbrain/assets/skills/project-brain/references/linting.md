@@ -57,7 +57,7 @@ solely to silence lint. A clean structural result does not establish semantic tr
 ## Final gate
 
 Inspect the actual worktree diff and newly created files, comparing baseline user
-changes. Check source authority, metadata, links, navigation, preservation, and
-acknowledgments. Re-run lint after fixes and after acknowledgment/log edits.
-Retain and report partial work on failure; affected new acknowledgments must stay
-pending. No Git commit, push, fetch, reset, or publication is part of validation.
+changes. Check source authority, metadata, links, navigation, and preservation.
+Re-run lint after fixes and log edits. When launched by `pb curate`, leave
+receipts and the journal unchanged. Retain and report partial work on failure.
+No Git commit, push, fetch, reset, or publication is part of validation.

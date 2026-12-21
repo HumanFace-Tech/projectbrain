@@ -21,7 +21,8 @@
    map/conventions only when reality changed; it cannot grant tool permissions.
 6. Run deterministic and semantic lint, then inspect the actual diff. Verify
    each changed claim against evidence and distinguish your edits from baseline
-   user changes. Only then acknowledge reconciled captures under ingestion rules.
+   user changes. In `pb curate`, report reconciled captures without changing
+   receipts or the journal. For native curation, follow the ingestion rules.
 
 ## Mode completion
 
@@ -30,7 +31,7 @@
   Do not mistake `pb init` scaffolding for completed semantic curation.
 - `inbox`: report every selected ID and outcome. Preserve unresolved inputs.
 - `changes`: update affected knowledge and source links; state the precise local
-  change scope. Do not imply a full audit or acknowledge unrelated captures.
+  change scope. Do not imply a full audit or review of unrelated captures.
 - `lint`: validate all knowledge and inspect semantic gaps. Repair supported
   errors; report unresolved duplication, stale claims, or conflicting authority.
 - `full`: audit discovery coverage, all canonical pages, relevant source evidence,
@@ -57,7 +58,7 @@ decision for destructive consolidation; otherwise leave a reported finding.
 ## Completion report
 
 Report reviewed inputs and source scope, changed pages and rationale, validation
-command/results, actual diff review, capture IDs acknowledged, pending IDs and
+command/results, actual diff review, reconciled and unresolved capture IDs,
 reasons, contradictions, and coverage limits. Add a concise `curation-log.md`
 entry for meaningful reconciliation or unresolved findings, not an operation dump.
 Do not store model conversation transcripts.
