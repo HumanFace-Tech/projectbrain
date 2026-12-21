@@ -4,25 +4,41 @@ This guide takes a project from clone to a reviewed first knowledge synthesis. I
 
 ## Requirements
 
-Use Python 3.11 or later and Git. Installing Project Brain installs Questionary 2.1.1 for its inline terminal prompts. OpenCode, Hermes, or Claude Code is needed only for a native harness integration; CLI-launched curation supports OpenCode and Hermes, not Claude Code.
+Use Python 3.11 or later and Git. Installing Project Brain installs Questionary 2.1.1 for its inline terminal prompts. OpenCode, Hermes, or Claude Code is needed only for curation through a harness. CLI-launched curation supports OpenCode and Hermes directly; [Claude CLI dispatch](integrations.md#claude-cli-dispatch) requires an explicit approved standing-policy binding.
 
 ## Install and open the menu
 
 ```sh
-git clone <repository-url>
-cd <cloned-directory>
+git clone https://github.com/HumanFace-Tech/projectbrain.git
+cd projectbrain
+python -m venv .venv
+. .venv/bin/activate
 python -m pip install .
 cd /path/to/project
 pb
 ```
 
-Replace the placeholders with the toolkit repository URL and its cloned directory. Replace `/path/to/project` with an existing Git repository. Running `pb` in a terminal opens an inline action menu that stays in terminal scrollback. Choose with the arrow keys. Normal interactive use does not require command flags.
+Replace `/path/to/project` with an existing Git repository. Running `pb` in a terminal opens an inline action menu that stays in terminal scrollback. Choose with the arrow keys. Normal interactive use does not require command flags.
 
 The menu offers integration installation, initialization, configuration, curation, approved-note capture, status inspection, and exit. Use the arrow keys to move through choices and Enter to select one; status inspection is available directly from the menu. Project actions ask for a path inside an existing Git repository. An empty Git repository is enough to initialize; source code is not required. Evidence paths for captures are optional.
 
 `pb install` uses an inline checkbox list with one status row per harness. The long profile path appears in the row description, not its label. `✅` marks an installation already up to date; `📦` marks `ready to install (N files)`; `⚠️` marks `N files differ from this version`; and `⬜` means not found and needs manual installation. A profile that cannot be inspected also gets a warning row. Use the arrow keys to move, Space to toggle selections, and Enter to continue. Review the grouped destination lines before confirming; the final confirmation defaults to No when there are files to install. Configure and setup use guided arrow-key choices, while paths and manually typed model IDs are ordinary text inputs. The model step can list models advertised by the installed OpenCode. If that catalog is unavailable, you can type an ID instead; Project Brain warns that it cannot verify the ID. Saving that value does not verify that the model exists or can run. Ctrl+C or Ctrl+D cancels with exit status 130. With no TTY, `pb` prints help instead of starting prompts. `NO_COLOR` disables prompt styling.
 
 The terminal UI has been exercised in a PTY against temporary project and profile directories. The status flow navigated by arrow keys and inspected repository state without calling a harness or changing project/profile files. The model fallback test used a fake `opencode` executable whose `models` command failed; it made no model call and does not establish production harness behavior.
+
+To try the command flow in a disposable project instead of an existing one:
+
+```sh
+sample=$(mktemp -d)
+cd "$sample"
+git init -q
+printf '# Demo parser\n\nFacts are written as one JSON object per line.\n' > README.md
+pb init
+pb capture --summary 'Facts are written as one JSON object per line.' --source README.md
+pb curate inbox
+```
+
+The last command is a preview only. It does not call a model or write a shelf page. This synthetic example matches the source sentence in `README.md`; it is not model or semantic validation. For a full recorded test, see [hands-on test](hands-on-test.md).
 
 Explicit command flags remain available for automation. From the toolkit checkout, `python -m projectbrain` can target another Git repository by using `--root`:
 
@@ -167,7 +183,38 @@ python -m projectbrain capture \
 python -m projectbrain curate inbox
 ```
 
-The capture command writes a pending inbox item with a host `captured_at` UTC timestamp. It takes the shared curation lock so it cannot run concurrently with `pb curate inbox`. It does not scrape conversations, verify semantic accuracy, or start curation. Existing receipts without a timestamp remain usable without migration or backfill. The inbox curation command previews by default. See [curation](curation.md) for reconciliation and acknowledgment rules.
+The capture command writes a pending inbox item with a host `captured_at` UTC timestamp. It takes the shared curation lock so it cannot run concurrently with `pb curate inbox`. It does not scrape conversations, verify semantic accuracy, or start curation. Existing receipts without a timestamp remain usable without migration or backfill. The inbox curation command previews by default.
+
+After you finish reconciling captures, the journal can record and acknowledge them manually. Before using it, add this exact line to `.gitignore` or `.git/info/exclude`:
+
+```gitignore
+.projectbrain-private/
+```
+
+The private directory must be ignored and untracked before a journal transition. Project Brain does not edit ignore rules. Its appearance also blocks future model-backed CLI curation; do not remove or weaken the guard to resume model runs. Finish any approved model-assisted curation before starting this local journal workflow.
+
+For each reconciled capture, use the path printed by `pb capture`:
+
+```sh
+pb journal record knowledge/inbox/capture-<uuid>.md
+pb journal list
+pb journal begin <input-id> <digest>
+pb journal acknowledge <input-id> <digest> \
+  --reviewed-cataloged --reviewed-citations --reviewed-semantic \
+  --reviewed-lint --reviewed-diff
+pb status
+```
+
+Get the exact `<input-id>` and `<digest>` from `pb journal list`. Acknowledge only after you have checked the knowledge page, citations, meaning, lint, and diff. `pb status` should report zero pending receipts once each pending receipt has been reconciled and acknowledged. Do not archive capture receipts. See [curation](curation.md#inbox-journal-transitions) for states and failure handling.
+
+Search tracked and untracked shelf Markdown with Git, excluding inbox receipts and the curation log:
+
+```sh
+git grep --untracked -n -F 'one JSON object per line' -- \
+  knowledge ':!knowledge/inbox/**' ':!knowledge/curation-log.md'
+```
+
+There is no `pb query` command. Check that the match is on the page you reviewed, not just in an index link. A capture receipt alone is not a shelf page. For an end-to-end example, continue with the [hands-on test](hands-on-test.md).
 
 ## Learn the CLI
 

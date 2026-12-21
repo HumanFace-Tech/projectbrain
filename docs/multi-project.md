@@ -44,7 +44,7 @@ Option 1 is the smallest useful step and needs no CLI change. Option 3 is the on
 
 The packaged skill would eventually carry the lookup step, so an agent working in project A knows that project B may hold the answer. That change touches the shipped assets, so it needs its own task and its own acceptance test. It does not belong in a design note.
 
-## Open questions for Nikro
+## Open questions for the maintainer
 
 - Where should the index live: the user configuration directory, a separate private repository, or a directory of directories?
 - Should the index ever be committed anywhere, or stay local only?

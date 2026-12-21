@@ -44,6 +44,8 @@ from projectbrain.validation import validate
 
 PROJECT = Path(__file__).resolve().parents[1]
 README = PROJECT / "README.md"
+GUIDE = PROJECT / "docs" / "getting-started.md"
+SAMPLE_MARKER = "sample=$(mktemp -d)"
 BASELINE_ROOT = PROJECT / "tests" / "fixtures" / "upgrade-baseline"
 BASELINE_FIXTURE = BASELINE_ROOT / "profile"
 BASELINE_MANIFEST = BASELINE_ROOT / "SHA256SUMS"
@@ -61,6 +63,10 @@ LEGACY_PENDING_DIGEST = (
 LEGACY_RAW_PATH = "knowledge/inbox/legacy-notes.txt"
 LEGACY_RAW_CONTENT = "RAW-SENTINEL legacy raw input\narbitrary bytes, not a receipt\n"
 LEGACY_RAW_DIGEST = "2e81205d50cef9021b857bbb140057b25153b9d76f1cbb9161e25a48e34ee9ae"
+
+
+def shell_blocks(text: str) -> list[str]:
+    return re.findall(r"```sh\n(.*?)```", text, re.DOTALL)
 
 
 def tree_state(root: Path, *, exclude_git: bool = False) -> dict[str, tuple[bytes, int]]:
@@ -253,7 +259,15 @@ class UpgradeLifecycleTests(unittest.TestCase):
 
     def _prepare_fake_bin(self) -> None:
         for name in ("python", "python3"):
-            (self.bin / name).symlink_to(sys.executable)
+            # A wrapper, not a symlink: a symlinked interpreter loses the
+            # virtual environment that carries the CLI's prompt dependency.
+            executable = self.bin / name
+            executable.write_text(
+                "#!/bin/sh\n"
+                f"exec {shlex.quote(sys.executable)} \"$@\"\n",
+                encoding="utf-8",
+            )
+            executable.chmod(0o755)
         pb = self.bin / "pb"
         pb.write_text(
             "#!/bin/sh\n"
@@ -294,6 +308,24 @@ class UpgradeLifecycleTests(unittest.TestCase):
             stdin=subprocess.DEVNULL,
             check=False,
         )
+
+    def guide_blocks(self) -> list[str]:
+        return shell_blocks(GUIDE.read_text(encoding="utf-8"))
+
+    def guide_block(self, *commands: str) -> str:
+        block = "\n".join(commands) + "\n"
+        self.assertIn(block, self.guide_blocks())
+        return block
+
+    def guide_line(self, command: str) -> str:
+        self.assertIn(command, [line.strip() for block in self.guide_blocks() for line in block.splitlines()])
+        return command
+
+    def guide_inline(self, command: str) -> str:
+        text = GUIDE.read_text(encoding="utf-8")
+        if f"`{command}`" not in text:
+            self.fail(f"docs/getting-started.md documents no inline {command!r}")
+        return command
 
     def pty_shell(
         self, command: str, *, cwd: Path, env: dict[str, str]
@@ -756,8 +788,10 @@ class UpgradeLifecycleTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
     def test_readme_interactive_install_pty_in_disposable_fake_home(self) -> None:
-        blocks = re.findall(r"```sh\n(.*?)```", README.read_text(encoding="utf-8"), re.DOTALL)
-        self.assertIn("pb install", [line.strip() for block in blocks for line in block.splitlines()])
+        self.assertIn(
+            "`pb install`",
+            GUIDE.read_text(encoding="utf-8"),
+        )
         profile = self.home / ".config" / "opencode"
 
         declined, declined_output = self.pty_install()
@@ -825,14 +859,10 @@ class UpgradeLifecycleTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
     def test_readme_curate_run_verbatim_with_fake_harness_and_no_network(self) -> None:
-        blocks = re.findall(r"```sh\n(.*?)```", README.read_text(encoding="utf-8"), re.DOTALL)
-        command = next(
-            line.strip()
-            for block in blocks
-            for line in block.splitlines()
-            if line.strip() == "pb curate initial --run"
+        self.assertIn("docs/getting-started.md", README.read_text(encoding="utf-8"))
+        command = self.guide_line(
+            "python -m projectbrain --root /path/to/project curate initial --run"
         )
-        self.assertEqual(command, "pb curate initial --run")
 
         repo = self.base / "curate-repo"
         repo.mkdir()
@@ -895,7 +925,8 @@ class UpgradeLifecycleTests(unittest.TestCase):
             "PB_CURATE_RECORD": str(record_path),
         }
 
-        child, transcript = self.pty_shell(command, cwd=repo, env=env)
+        run_command = command.replace("/path/to/project", shlex.quote(str(repo)))
+        child, transcript = self.pty_shell(run_command, cwd=repo, env=env)
         child.expect_exact("Run this curation plan?")
         child.send("y\r")
         child.expect(pexpect.EOF)
@@ -911,11 +942,13 @@ class UpgradeLifecycleTests(unittest.TestCase):
         self.assertEqual(record["home"], str(self.home))
         self.assertEqual(record["xdg_config_home"], str(self.home / ".config"))
         self.assertEqual(record["path"].split(os.pathsep)[0], str(curation_bin))
+        self.assertIn("run", record["argv"])
+        self.assertNotIn("--dir", record["argv"])
         self.assertEqual(
-            record["argv"][:5],
-            ["run", "--dir", root, "--model", "provider/model"],
+            record["argv"][record["argv"].index("--model") + 1],
+            "provider/model",
         )
-        prompt = record["argv"][5]
+        prompt = record["argv"][-1]
         self.assertIn("Project Brain curation mode: initial", prompt)
         self.assertIn(f"Repository: {root}", prompt)
         self.assertIn(
@@ -932,19 +965,48 @@ class UpgradeLifecycleTests(unittest.TestCase):
 
     def test_readme_commands_verbatim_in_disposable_environment(self) -> None:
         text = README.read_text(encoding="utf-8")
-        blocks = re.findall(r"```sh\n(.*?)```", text, re.DOTALL)
-        demo_block = (
-            "demo=$(mktemp -d)\n"
-            "git -C \"$demo\" init -q\n"
-            "printf '# Demo project\\n' > \"$demo/README.md\"\n"
-            "python -m projectbrain --root \"$demo\" discover\n"
+        blocks = shell_blocks(text)
+        self.assertEqual(len(blocks), 1)
+        head, separator, sample = blocks[0].partition(SAMPLE_MARKER)
+        self.assertTrue(separator, blocks[0])
+        self.assertIn("git clone https://github.com/HumanFace-Tech/projectbrain.git", head)
+        self.assertIn("python -m pip install .", head)
+        self.assertEqual(
+            sample.splitlines(),
+            [
+                "",
+                'cd "$sample"',
+                "git init -q",
+                "printf '# Demo parser\\n\\nFacts are written as one JSON object per line.\\n' > README.md",
+                "pb init",
+                "pb capture --summary 'Facts are written as one JSON object per line.' --source README.md",
+                "pb curate inbox",
+            ],
         )
-        self.assertIn(demo_block, blocks)
-        demo = self.run_shell(demo_block, cwd=PROJECT)
-        self.assertEqual(demo.returncode, 0, demo.stderr)
-        self.assertIn('"assessment": "candidate-documents"', demo.stdout)
-        self.assertIn('"README.md"', demo.stdout)
+
+        before = {path.name for path in self.tmp.iterdir()}
+        sample_run = self.run_shell(SAMPLE_MARKER + sample, cwd=PROJECT, errexit=True)
+        self.assertEqual(sample_run.returncode, 0, sample_run.stdout + sample_run.stderr)
+        created = sorted({path.name for path in self.tmp.iterdir()} - before)
+        self.assertEqual(len(created), 1)
+        sample_root = self.tmp / created[0]
+        self.assertEqual(
+            (sample_root / "README.md").read_text(encoding="utf-8"),
+            "# Demo parser\n\nFacts are written as one JSON object per line.\n",
+        )
+        self.assertTrue((sample_root / ".projectbrain.toml").is_file())
+        self.assertTrue((sample_root / "knowledge" / "index.md").is_file())
+        captured = sorted((sample_root / "knowledge" / "inbox").glob("capture-*.md"))
+        self.assertEqual(len(captured), 1)
+        self.assertIn(
+            "Facts are written as one JSON object per line.",
+            captured[0].read_text(encoding="utf-8"),
+        )
+        self.assertIn("Preview only.", sample_run.stdout)
+        self.assertFalse((sample_root / ".projectbrain.lock").exists())
+        self.assertEqual(list(sample_root.glob(".projectbrain-curation-*")), [])
         self.assertFalse((self.home / ".config" / "opencode").exists())
+        self.assertFalse(self.marker.exists())
 
         repo = self.base / "readme-repo"
         repo.mkdir()
@@ -952,80 +1014,99 @@ class UpgradeLifecycleTests(unittest.TestCase):
         (repo / "README.md").write_text("# README fixture project\n", encoding="utf-8")
         (repo / "docs").mkdir()
         (repo / "docs" / "design.md").write_text("# Design\n\nAuthoritative design.\n", encoding="utf-8")
+        (repo / "src").mkdir()
+        (repo / "src" / "session.py").write_text("# Session cache\n", encoding="utf-8")
 
-        init_block = "pb init\n"
-        self.assertIn(init_block, blocks)
-        init = self.run_shell(init_block, cwd=repo)
-        self.assertEqual(init.returncode, 0, init.stderr)
+        setup_block = self.guide_block(
+            "python -m projectbrain --root /path/to/project init",
+            "python -m projectbrain --root /path/to/project configure --harness opencode --model provider/model",
+            "python -m projectbrain --root /path/to/project curate initial",
+        )
+        setup = self.run_shell(
+            setup_block.replace("/path/to/project", shlex.quote(str(repo))),
+            cwd=repo, errexit=True,
+        )
+        self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
         self.assertTrue((repo / ".projectbrain.toml").is_file())
         self.assertTrue((repo / "knowledge" / "index.md").is_file())
-
-        configure_block = (
-            "pb configure --harness opencode --model provider/model\n"
-            "pb curate initial\n"
-        )
-        self.assertIn(configure_block, blocks)
-        configure = self.run_shell(
-            "pb configure --harness opencode --model provider/model", cwd=repo
-        )
-        self.assertEqual(configure.returncode, 0, configure.stderr)
         self.assertEqual(load_config(repo).model, "provider/model")
-        curate = self.run_shell("pb curate initial", cwd=repo)
-        self.assertEqual(curate.returncode, 0, curate.stderr)
-        self.assertIn("Preview only.", curate.stdout)
+        self.assertIn("Preview only.", setup.stdout)
         self.assertFalse((repo / ".projectbrain.lock").exists())
         self.assertEqual(list(repo.glob(".projectbrain-curation-*")), [])
 
-        typical_block = (
-            "pb discover       # documentation candidates and scan coverage\n"
-            "pb status         # local worktree and tracking-ref status\n"
-            "pb lint           # deterministic Markdown/schema subset\n"
-            "pb capture --summary 'Approved durable finding' --source docs/design.md\n"
-            "pb curate inbox   # preview pending capture reconciliation\n"
+        discover_block = self.guide_block(
+            "python -m projectbrain init",
+            "python -m projectbrain discover",
         )
-        self.assertIn(typical_block, blocks)
-        typical = self.run_shell(typical_block, cwd=repo, errexit=True)
-        self.assertEqual(typical.returncode, 0, typical.stdout + typical.stderr)
-        self.assertIn('"assessment": "candidate-documents"', typical.stdout)
-        self.assertIn('"root":', typical.stdout)
-        self.assertIn("0 issue(s)", typical.stdout)
-        self.assertIn("knowledge/inbox/capture-", typical.stdout)
-        self.assertIn("Preview only.", typical.stdout)
+        discover = self.run_shell(discover_block, cwd=repo, errexit=True)
+        self.assertEqual(discover.returncode, 0, discover.stdout + discover.stderr)
+        self.assertIn('"assessment": "candidate-documents"', discover.stdout)
+        self.assertIn('"README.md"', discover.stdout)
+
+        status_block = self.guide_block(
+            "python -m projectbrain --root /path/to/project status",
+            "git diff",
+            "python -m projectbrain --root /path/to/project curate initial",
+        )
+        status = self.run_shell(
+            status_block.replace("/path/to/project", shlex.quote(str(repo))),
+            cwd=repo, errexit=True,
+        )
+        self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
+        self.assertIn('"pending_receipts":', status.stdout)
+        self.assertIn('"git":', status.stdout)
+
+        lint_command = self.guide_inline(
+            "python -m projectbrain --root /path/to/project lint"
+        )
+        lint = self.run_shell(
+            lint_command.replace("/path/to/project", shlex.quote(str(repo))), cwd=repo
+        )
+        self.assertEqual(lint.returncode, 0, lint.stdout + lint.stderr)
+        self.assertIn("0 issue(s)", lint.stdout)
+
+        capture_block = self.guide_block(
+            "python -m projectbrain capture \\",
+            "  --summary 'The service now rejects expired sessions before reading the cache.' \\",
+            "  --source src/session.py",
+            "python -m projectbrain curate inbox",
+        )
+        capture = self.run_shell(capture_block, cwd=repo, errexit=True)
+        self.assertEqual(capture.returncode, 0, capture.stdout + capture.stderr)
+        self.assertIn("knowledge/inbox/capture-", capture.stdout)
+        self.assertIn("Preview only.", capture.stdout)
         captured = list((repo / "knowledge/inbox").glob("capture-*.md"))
         self.assertEqual(len(captured), 1)
-        self.assertIn("Approved durable finding", captured[0].read_text(encoding="utf-8"))
+        self.assertIn(
+            "The service now rejects expired sessions before reading the cache.",
+            captured[0].read_text(encoding="utf-8"),
+        )
         self.assertFalse((repo / ".projectbrain.lock").exists())
         self.assertEqual(list(repo.glob(".projectbrain-curation-*")), [])
 
-        install_line = "pb install --harness opencode --dry-run"
-        self.assertTrue(any(install_line in block for block in blocks))
+        install_line = self.guide_line(
+            "python -m projectbrain install --harness opencode --dry-run"
+        )
         install = self.run_shell(install_line, cwd=repo)
         self.assertEqual(install.returncode, 0, install.stderr)
         self.assertIn("Dry run; no files created.", install.stdout)
         self.assertFalse((self.home / ".config" / "opencode").exists())
 
-        fake_home_line = next(
-            line.strip()
-            for block in blocks
-            for line in block.splitlines()
-            if "--home /tmp/pb-fake-home" in line
-        )
-        self.assertEqual(
-            fake_home_line,
-            "pb install --harness opencode --home /tmp/pb-fake-home --dry-run",
+        fake_home_line = self.guide_line(
+            "python -m projectbrain install --harness opencode --home /tmp/pb-test-home --dry-run"
         )
         unique_home = self.base / "readme-fake-home"
         self.assertFalse(unique_home.exists())
         fake_home_dry = self.run_shell(
-            fake_home_line.replace("/tmp/pb-fake-home", str(unique_home)),
+            fake_home_line.replace("/tmp/pb-test-home", shlex.quote(str(unique_home))),
             cwd=repo,
         )
         self.assertEqual(fake_home_dry.returncode, 0, fake_home_dry.stderr)
         self.assertIn("Dry run; no files created.", fake_home_dry.stdout)
         self.assertFalse(unique_home.exists())
 
-        self.assertIn("pb", [line.strip() for block in blocks for line in block.splitlines()])
-        help_result = self.run_shell("pb", cwd=repo)
+        menu_line = self.guide_line("pb")
+        help_result = self.run_shell(menu_line, cwd=repo)
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         self.assertIn("usage:", help_result.stdout.lower())
 
@@ -1239,24 +1320,20 @@ class UpgradeLifecycleTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
     def test_readme_blocked_commands_are_not_run_unsafely(self) -> None:
-        # These README commands are intentionally not executed in this suite:
-        # - git clone <repository-url>: placeholder network/global environment
-        #   mutation.
-        # python -m pip install . is executed by the offline disposable
-        # virtual environment test above, which builds a copied source tree
-        # with locally cached build dependencies and no network.
-        # pb install and pb curate initial --run are exercised only through the
-        # interactive PTY tests above using disposable fake homes and a local
-        # fake harness that records its invocation, with no model or network
-        # call. The fixed /tmp/pb-fake-home dry-run is executed with a unique
-        # disposable path substituted in the README test above, never at the
-        # shared /tmp path itself.
         readme = README.read_text(encoding="utf-8")
         for command in (
-            "git clone <repository-url>",
+            "git clone https://github.com/HumanFace-Tech/projectbrain.git",
+            "python -m venv .venv",
+            ". .venv/bin/activate",
             "python -m pip install .",
         ):
             self.assertIn(command, readme)
+
+        guide = GUIDE.read_text(encoding="utf-8")
+        self.assertIn(
+            "python -m projectbrain install --harness opencode --home /tmp/pb-test-home",
+            [line.strip() for line in guide.splitlines()],
+        )
 
 
 if __name__ == "__main__":
