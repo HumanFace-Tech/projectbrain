@@ -270,8 +270,8 @@ def verify(fixture: bool) -> None:
         page = (repo / shelf).read_text(encoding="utf-8")
         assert SOURCE_TITLE in page
         for capture, fact in zip(captures, FACTS):
-            assert capture in page
-            assert fact in page
+            assert f"{fact} (source: `{SOURCE}`; capture: `{capture}`)" in page
+        assert set(re.findall(r"capture: `([^`]+)`", page)) == set(captures)
         for capture in captures:
             assert SOURCE_TITLE not in (repo / capture).read_text(encoding="utf-8")
         for fact in FACTS:
