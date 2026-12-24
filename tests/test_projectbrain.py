@@ -24,6 +24,7 @@ from projectbrain.installer import (
     apply_install,
     detect,
     install_plan,
+    literal_text_multiline,
     preflight_install,
     profile_notice,
     profile_path,
@@ -927,6 +928,123 @@ class CurationTests(ProjectCase):
         self.assertFalse(any(call.args[0][0] == "opencode" for call in run.call_args_list))
         run.assert_not_called()
         self.assertEqual(sorted(self.root.rglob("*")), before)
+
+    def test_initial_preview_default_is_short_and_show_prompt_is_readable(self) -> None:
+        self.write("docs/guide.md", "# Guide\n")
+        flags = ("--harness", "opencode", "--model", "provider/model")
+        code, output = self.cli("curate", "initial", *flags)
+        self.assertEqual(code, 0, output)
+        self.assertLessEqual(len(output.splitlines()), 10)
+        self.assertNotIn("\\u000a", output)
+        self.assertIn("Preview: harness=opencode model=provider/model", output)
+        self.assertIn("Mode: initial", output)
+        self.assertIn("Inputs: 2 selected input(s)", output)
+        self.assertIn("Source map: documentation candidates only", output)
+        self.assertIn("Permissions come from your harness.", output)
+        self.assertIn("Preview only.", output)
+        self.assertIn("pb curate initial --run", output)
+        self.assertNotIn("Project Brain curation mode:", output)
+        self.assertNotIn("opencode run", output)
+
+        code, full = self.cli("curate", "initial", *flags, "--show-prompt")
+        self.assertEqual(code, 0, full)
+        self.assertIn("Command: opencode run --model provider/model", full)
+        self.assertIn("Prompt:\nProject Brain curation mode: initial\nRepository: ", full)
+        self.assertNotIn("\\u000a", full)
+        self.assertIn("Permissions come from your harness.", full)
+        self.assertIn("Preview only.", full)
+        self.assertIn("pb curate initial --run", full)
+
+    def test_inbox_preview_default_is_short_and_show_prompt_is_readable(self) -> None:
+        capture(self.root, "Pending evidence", [])
+        flags = ("--harness", "opencode", "--model", "provider/model")
+        code, output = self.cli("curate", "inbox", *flags)
+        self.assertEqual(code, 0, output)
+        self.assertLessEqual(len(output.splitlines()), 10)
+        self.assertNotIn("\\u000a", output)
+        self.assertIn("Preview: harness=opencode model=provider/model", output)
+        self.assertIn("Mode: inbox", output)
+        self.assertIn("Inputs: 1 selected input(s)", output)
+        self.assertIn("Permissions come from your harness.", output)
+        self.assertIn("Preview only.", output)
+        self.assertIn("pb curate inbox --run", output)
+        self.assertNotIn("Project Brain curation mode:", output)
+        self.assertNotIn("opencode run", output)
+
+        code, full = self.cli("curate", "inbox", *flags, "--show-prompt")
+        self.assertEqual(code, 0, full)
+        self.assertIn("Command: opencode run --model provider/model", full)
+        self.assertIn("Prompt:\nProject Brain curation mode: inbox\nRepository: ", full)
+        self.assertNotIn("\\u000a", full)
+
+    def test_inherited_model_warning_appears_in_default_and_prompt_previews(self) -> None:
+        warning = (
+            "Warning: model inherited from harness; provider, cost and endpoint "
+            "are unknown to Project Brain."
+        )
+        for flag in ((), ("--show-prompt",)):
+            with self.subTest(flag=flag):
+                code, output = self.cli("curate", "initial", *flag)
+                self.assertEqual(code, 0, output)
+                self.assertIn("model=inherited", output)
+                self.assertIn(warning, output)
+                self.assertIn("Permissions come from your harness.", output)
+                if flag:
+                    command = next(
+                        line for line in output.splitlines()
+                        if line.startswith("Command:")
+                    )
+                    self.assertTrue(command.startswith("Command: opencode run "))
+                    self.assertNotIn("--model", command)
+
+    def test_show_prompt_escapes_control_characters_but_keeps_prompt_newlines(self) -> None:
+        self.assertEqual(
+            literal_text_multiline("a\nb\rc\x1b\u202e"),
+            "a\nb\\u000dc\\u001b\\u202e",
+        )
+        root = self.base / "repo-\nmid\x1b\u202e"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (root / "README.md").write_text("# Control\n", encoding="utf-8")
+        initialize(root, Config())
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
+            code = main(["--root", str(root), "curate", "initial", "--show-prompt"])
+        output = stream.getvalue()
+        self.assertEqual(code, 0, output)
+        for escaped in ("\\u000a", "\\u001b", "\\u202e"):
+            self.assertIn(escaped, output)
+        self.assertNotIn("\x1b", output)
+        self.assertNotIn("\u202e", output)
+        self.assertIn("Prompt:\nProject Brain curation mode: initial\nRepository: ", output)
+
+    def test_preview_does_not_change_harness_argument_vector(self) -> None:
+        capture(self.root, "Pending evidence", [])
+        config = Config(harness="opencode", model="provider/model")
+        plan = curation_plan(self.root, "inbox", config)
+        with patched_harness_run(
+            return_value=subprocess.CompletedProcess([], 0)
+        ) as run:
+            code, output = self.cli(
+                "curate", "inbox", "--run", "--yes",
+                "--harness", "opencode", "--model", "provider/model",
+            )
+        self.assertEqual(code, 0, output)
+        run.assert_called_once()
+        argv = run.call_args.args[0]
+        self.assertEqual(len(argv), len(plan.argv))
+        self.assertEqual(argv[:-1], plan.argv[:-1])
+        sent_prompt = argv[-1]
+        self.assertIn("\n", sent_prompt)
+        field = next(
+            line for line in sent_prompt.splitlines()
+            if line.startswith("Input manifest (")
+        )
+        manifest_name = json.loads(field.split(": ", 1)[1])
+        normalized = sent_prompt.replace(
+            json.dumps(manifest_name), MANIFEST_PLACEHOLDER
+        )
+        self.assertEqual(argv[:-1] + [normalized], plan.argv)
 
     def test_empty_inbox_and_changes_no_launch_or_lock(self) -> None:
         for mode in ("inbox", "changes"):

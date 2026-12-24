@@ -157,6 +157,9 @@ class CliRouteModelProvenanceTests(ProjectCase):
         code, output = self.cli("curate", "initial", "--model", "acme/alpha")
         self.assertEqual(code, 0, output)
         self.assertIn("model=acme/alpha (cli)", output)
+        self.assertNotIn("--model acme/alpha", output)
+        code, output = self.cli("curate", "initial", "--model", "acme/alpha", "--show-prompt")
+        self.assertEqual(code, 0, output)
         self.assertIn("--model acme/alpha", output)
 
     def test_project_layer_is_reported_as_the_source(self) -> None:
@@ -165,6 +168,9 @@ class CliRouteModelProvenanceTests(ProjectCase):
         code, output = self.cli("curate", "initial")
         self.assertEqual(code, 0, output)
         self.assertIn("model=project/model (project)", output)
+        self.assertNotIn("--model project/model", output)
+        code, output = self.cli("curate", "initial", "--show-prompt")
+        self.assertEqual(code, 0, output)
         self.assertIn("--model project/model", output)
 
     def test_user_layer_is_reported_as_the_source(self) -> None:
@@ -179,6 +185,9 @@ class CliRouteModelProvenanceTests(ProjectCase):
         code, output = self.cli("curate", "initial")
         self.assertEqual(code, 0, output)
         self.assertIn("model=user/model (user)", output)
+        self.assertNotIn("--model user/model", output)
+        code, output = self.cli("curate", "initial", "--show-prompt")
+        self.assertEqual(code, 0, output)
         self.assertIn("--model user/model", output)
 
     def test_cli_layer_beats_the_project_layer(self) -> None:

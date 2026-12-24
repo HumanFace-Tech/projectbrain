@@ -147,8 +147,11 @@ class GlobalConfigTests(ProjectCase):
         self.write_user('version = 1\nharness = "opencode"\nmodel = "user/model"\n')
         code, output = self.cli("curate", "initial")
         self.assertEqual(code, 0, output)
-        self.assertIn("--model user/model", output)
         self.assertIn("model=user/model (user)", output)
+        self.assertNotIn("--model user/model", output)
+        code, output = self.cli("curate", "initial", "--show-prompt")
+        self.assertEqual(code, 0, output)
+        self.assertIn("--model user/model", output)
 
     def test_cli_model_only_override_uses_the_effective_harness(self) -> None:
         self.init()
@@ -156,6 +159,10 @@ class GlobalConfigTests(ProjectCase):
         self.write_user('version = 1\nharness = "hermes"\nmodel = "user-model"\n'
                         'provider = "user-api"\n')
         code, output = self.cli("curate", "initial", "--model", "cli-model")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("--model cli-model", output)
+        code, output = self.cli(
+            "curate", "initial", "--model", "cli-model", "--show-prompt")
         self.assertEqual(code, 0, output)
         self.assertIn("--model cli-model", output)
         self.assertIn("--provider user-api", output)
@@ -279,6 +286,10 @@ class GlobalConfigTests(ProjectCase):
         self.assertFalse(self.user_path.exists())
         code, output = self.cli("curate", "initial", "--home", str(self.home))
         self.assertEqual(code, 0, output)
+        self.assertNotIn("--model user/model", output)
+        code, output = self.cli(
+            "curate", "initial", "--home", str(self.home), "--show-prompt")
+        self.assertEqual(code, 0, output)
         self.assertIn("--model user/model", output)
 
     def test_stored_model_without_a_harness_implies_opencode(self) -> None:
@@ -297,9 +308,13 @@ class GlobalConfigTests(ProjectCase):
                         'provider = "user-api"\n')
         code, output = self.cli("curate", "initial")
         self.assertEqual(code, 0, output)
-        self.assertIn("--model project/model", output)
+        self.assertNotIn("--model project/model", output)
         self.assertNotIn("--provider", output)
         self.assertIn("harness=opencode (project)", output)
+        code, output = self.cli("curate", "initial", "--show-prompt")
+        self.assertEqual(code, 0, output)
+        self.assertIn("--model project/model", output)
+        self.assertNotIn("--provider", output)
 
     def test_user_model_only_default_implies_opencode(self) -> None:
         self.write_user('version = 1\nmodel = "user/model"\n')
@@ -314,6 +329,10 @@ class GlobalConfigTests(ProjectCase):
         self.write_user('version = 1\nharness = "hermes"\nmodel = "user-model"\n'
                         'provider = "user-api"\n')
         code, output = self.cli("curate", "initial", "--model", "cli-model")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("--model cli-model", output)
+        code, output = self.cli(
+            "curate", "initial", "--model", "cli-model", "--show-prompt")
         self.assertEqual(code, 0, output)
         self.assertIn("--model cli-model", output)
         self.assertIn("--provider user-api", output)

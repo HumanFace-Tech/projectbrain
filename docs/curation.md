@@ -35,7 +35,13 @@ pb curate changes
 pb curate changes --run
 ```
 
-With `--run`, the CLI asks for confirmation. `--yes` skips the prompt. In non-interactive contexts, actions requiring confirmation need explicit `--yes`; do not use it as a general default. Read the printed command and check the worktree diff before model execution.
+The default preview is a short summary: the effective harness and model, the mode, the selected input count and review notes, the harness permissions note, any inherited-model warning, and the `pb curate <mode> --run` command. It does not print the harness command or the full prompt. Add `--show-prompt` to print the full shell-joined harness command and curation prompt with real line breaks; other control characters from repository or configuration values are still shown as `\uXXXX` escapes:
+
+```sh
+pb curate changes --show-prompt
+```
+
+With `--run`, the CLI asks for confirmation. `--yes` skips the prompt. In non-interactive contexts, actions requiring confirmation need explicit `--yes`; do not use it as a general default. Read the preview, use `--show-prompt` when you want to inspect the exact command and prompt, and check the worktree diff before model execution.
 
 After explicit consent, the CLI takes a per-repository exclusive lock at `.projectbrain.lock`. Project Brain never removes a stale or existing lock automatically. If a lock exists, inspect its recorded process ID and owner, confirm no live process still owns it, and only then consider manual removal if it is stale. Once the lock is held, the CLI writes the selected input paths as a complete JSON array in a temporary repository-root file named `.projectbrain-curation-<random>.json`, with mode `0600`. The harness prompt refers to this manifest and the bundled workflow rather than embedding the complete inventory in the prompt. The temporary manifest is removed after the harness exits or errors, including interruptions handled by cleanup. Discovery and `changes` exclude files with the `.projectbrain-curation-` prefix.
 

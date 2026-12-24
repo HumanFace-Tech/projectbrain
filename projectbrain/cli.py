@@ -56,6 +56,7 @@ from .installer import (
     install_plan,
     install_preview,
     literal_text,
+    literal_text_multiline,
     profile_notice,
     summarize_install,
 )
@@ -112,6 +113,11 @@ def parser() -> argparse.ArgumentParser:
             item.add_argument("mode", choices=MODES, nargs="?", default="inbox")
             item.add_argument("--run", action="store_true", help="execute after confirmation (default is preview)")
             item.add_argument("--yes", action="store_true")
+            item.add_argument(
+                "--show-prompt",
+                action="store_true",
+                help="print the full harness command and curation prompt in the preview",
+            )
             item.add_argument(
                 "--claude-policy",
                 type=Path,
@@ -806,13 +812,25 @@ def execute(args: argparse.Namespace) -> int:
         if plan.no_work:
             print(literal_text(plan.message or "No pending work; no harness launched."))
             return 0
-        print("Preview: " + literal_text(shlex.join(plan.argv)))
-        print(selection_line(selection))
+        model = selection.model or "inherited"
+        print(literal_text(f"Preview: harness={plan.harness} model={model}"))
+        print(f"Mode: {literal_text(plan.mode)}")
+        print(f"Inputs: {len(plan.inputs)} selected input(s)")
+        print(literal_text(selection_line(selection)))
         print("Permissions come from your harness. Use a disposable worktree/container for hard isolation. Partial edits are retained on failure.")
         if plan.inherited_model:
             print("Warning: model inherited from harness; provider, cost and endpoint are unknown to Project Brain.")
+        if args.show_prompt:
+            command = shlex.join(
+                literal_text_multiline(arg) if arg == plan.prompt else literal_text(arg)
+                for arg in plan.argv
+            )
+            print("Command: " + command)
+            print("Prompt:")
+            print(literal_text_multiline(plan.prompt))
         if not args.run:
             print("Preview only. Use --run and consent/--yes to execute.")
+            print(f"Run: pb curate {literal_text(plan.mode)} --run")
             return 0
         if not args.yes and not confirm("Run this curation plan?"):
             print("Cancelled.")

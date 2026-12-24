@@ -756,7 +756,14 @@ class AdvertisedModelPickerTests(ProjectCase):
         code, output = self.cli("curate", "initial")
         self.assertEqual(code, 0)
         self.assertIn(
-            "Preview: opencode run --model openrouter/Anthropic/claude-3.5-sonnet",
+            "Preview: harness=opencode model=openrouter/Anthropic/claude-3.5-sonnet",
+            output,
+        )
+        self.assertNotIn("opencode run", output)
+        code, output = self.cli("curate", "initial", "--show-prompt")
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "opencode run --model openrouter/Anthropic/claude-3.5-sonnet",
             output,
         )
 
