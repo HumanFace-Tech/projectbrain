@@ -31,7 +31,6 @@ FACTS = (
 FAKE_HARNESS = '''#!{python}
 import json
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -39,76 +38,29 @@ MANIFEST_MARKER = "Input manifest (JSON path, relative to repository): "
 KNOWLEDGE_MARKER = "Knowledge path: "
 
 
-def receipt_parts(text):
-    fields = {}
-    evidence = []
-    for line in text.splitlines():
-        if line.startswith("- `"):
-            evidence.append(line.strip("- `"))
-        elif ": " in line:
-            key, value = line.split(": ", 1)
-            fields.setdefault(key, value)
-    return fields, evidence
-
-
-def stated_fact(root, source, fact):
-    path = root / source
-    if not path.is_file() or not fact:
-        return ""
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if fact in line:
-            return line.strip().lstrip("- ").strip()
-    return ""
-
-
-def source_title(root, source):
-    path = root / source
-    if not path.is_file():
-        return ""
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("# "):
-            return line[2:].strip()
-    return ""
-
-
-def draft_shelf_pages(root):
-    prompt = next((argument for argument in sys.argv if MANIFEST_MARKER in argument), "")
-    if not prompt:
-        return
-    manifest = prompt.split(MANIFEST_MARKER, 1)[1].split("\\n", 1)[0].strip().strip('"')
-    knowledge = prompt.split(KNOWLEDGE_MARKER, 1)[1].split("\\n", 1)[0].strip()
+def draft_parser_page(root, prompt):
+    manifest = json.loads(prompt.split(MANIFEST_MARKER, 1)[1].splitlines()[0])
+    knowledge = prompt.split(KNOWLEDGE_MARKER, 1)[1].splitlines()[0]
     inputs = json.loads((root / manifest).read_text(encoding="utf-8"))
-    pages = {}
-    for receipt in [path for path in inputs if path.startswith(knowledge + "/inbox/")]:
-        fields, evidence = receipt_parts((root / receipt).read_text(encoding="utf-8"))
-        fact = fields.get("summary", "").strip('"')
-        for source in evidence:
-            stated = stated_fact(root, source, fact)
-            if not stated:
-                continue
-            pages.setdefault(source, []).append((stated, receipt))
-    for source, facts in pages.items():
-        title = source_title(root, source) or source
-        identifier = re.sub(r"[^a-z0-9]+", "-", Path(source).stem.casefold()).strip("-")
-        target = root / knowledge / "concepts" / f"{identifier}.md"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        lines = [
-            "---",
-            f"id: {identifier}",
-            f"title: {json.dumps(title)}",
-            "type: concept",
-            "status: draft",
-            "---",
-            "",
-            f"# {title}",
-            "",
-            "Facts carried by the approved captures, cited to the original source.",
-            "",
-        ]
-        for stated, receipt in facts:
-            lines.append(f"- {stated} (source: `{source}`; capture: `{receipt}`)")
-        lines.append("")
-        target.write_text("\\n".join(lines), encoding="utf-8")
+    source = @SOURCE@
+    source_lines = (root / source).read_text(encoding="utf-8").splitlines()
+    title = source_lines[0].removeprefix("# ")
+    facts = {line.removeprefix("- ") for line in source_lines}
+    lines = [
+        "---", "id: parser", f"title: {json.dumps(title)}", "type: concept",
+        "status: draft", "---", "", f"# {title}", "",
+    ]
+    for receipt in inputs:
+        assert receipt.startswith(knowledge + "/inbox/")
+        captured = (root / receipt).read_text(encoding="utf-8").splitlines()
+        assert f"- `{source}`" in captured
+        summary = next(line for line in captured if line.startswith("summary: "))
+        fact = json.loads(summary.removeprefix("summary: "))
+        assert fact in facts
+        lines.append(f"- {fact} (source: `{source}`; capture: `{receipt}`)")
+    target = root / knowledge / "concepts" / "parser.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("\\n".join(lines) + "\\n", encoding="utf-8")
 
 
 def main():
@@ -120,7 +72,7 @@ def main():
             + "\\n"
         )
     if os.path.basename(sys.argv[0]) == "opencode":
-        draft_shelf_pages(Path(os.getcwd()))
+        draft_parser_page(Path.cwd(), sys.argv[-1])
     return 0
 
 
@@ -215,9 +167,9 @@ def verify(fixture: bool) -> None:
         for name in ("opencode", "hermes"):
             executable = fake_bin / name
             executable.write_text(
-                FAKE_HARNESS.replace("{python}", str(python)).replace(
-                    "{record}", repr(str(record))
-                ),
+                FAKE_HARNESS.replace("{python}", str(python))
+                .replace("{record}", repr(str(record)))
+                .replace("@SOURCE@", repr(SOURCE)),
                 encoding="utf-8",
             )
             executable.chmod(0o755)

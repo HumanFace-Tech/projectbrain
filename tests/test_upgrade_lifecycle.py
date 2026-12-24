@@ -965,7 +965,7 @@ class UpgradeLifecycleTests(unittest.TestCase):
 
     def test_readme_commands_verbatim_in_disposable_environment(self) -> None:
         text = README.read_text(encoding="utf-8")
-        blocks = shell_blocks(text)
+        blocks = [block for block in shell_blocks(text) if SAMPLE_MARKER in block.splitlines()]
         self.assertEqual(len(blocks), 1)
         head, separator, sample = blocks[0].partition(SAMPLE_MARKER)
         self.assertTrue(separator, blocks[0])

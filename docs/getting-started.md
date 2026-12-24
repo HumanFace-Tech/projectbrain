@@ -26,19 +26,9 @@ The menu offers integration installation, initialization, configuration, curatio
 
 The terminal UI has been exercised in a PTY against temporary project and profile directories. The status flow navigated by arrow keys and inspected repository state without calling a harness or changing project/profile files. The model fallback test used a fake `opencode` executable whose `models` command failed; it made no model call and does not establish production harness behavior.
 
-To try the command flow in a disposable project instead of an existing one:
-
-```sh
-sample=$(mktemp -d)
-cd "$sample"
-git init -q
-printf '# Demo parser\n\nFacts are written as one JSON object per line.\n' > README.md
-pb init
-pb capture --summary 'Facts are written as one JSON object per line.' --source README.md
-pb curate inbox
-```
-
-The last command is a preview only. It does not call a model or write a shelf page. This synthetic example matches the source sentence in `README.md`; it is not model or semantic validation. For a full recorded test, see [hands-on test](hands-on-test.md).
+To try Project Brain without an existing project or a model, follow the
+[five-minute start](../README.md#five-minute-start). The [hands-on test](hands-on-test.md)
+shows what to expect from the preview and the installed-wheel mock.
 
 Explicit command flags remain available for automation. From the toolkit checkout, `python -m projectbrain` can target another Git repository by using `--root`:
 

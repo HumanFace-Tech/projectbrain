@@ -45,6 +45,19 @@ When you're finished, leave the sample directory and remove it.
 - A model's output and a clean lint result do not prove that knowledge is correct.
 - Prompts and harness permissions are not a security sandbox.
 
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success, including help, previews, no work, a declined confirmation, and clean lint. |
+| `1` | Command failure, such as a refused install, failed recovery, failed harness launch, or lint findings. |
+| `2` | Command-line usage error, such as an unknown option. |
+| `130` | Cancellation by Ctrl+C or end of input. |
+
+`pb curate --run` passes through a positive harness exit code, including `2`.
+If there is no positive code to pass through, a signal, failed Claude dispatch,
+or failed post-run checks produce `1`.
+
 ## Learn more
 
 - [Getting started](docs/getting-started.md)
