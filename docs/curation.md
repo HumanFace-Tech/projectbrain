@@ -28,14 +28,14 @@ The default curation mode is `inbox`. CLI modes are:
 
 ## Preview and consent
 
-The CLI previews unless you pass `--run`. Preview builds the plan and prompt but does not create a curation manifest or other file:
+The CLI previews unless you pass `--run`. By default the preview is a short summary: the effective harness and model, the curation mode, the selected input count and review notes, the permissions note, any inherited-model warning, and the `pb` command that would run the plan. Add `--show-prompt` to print the full harness command and prompt with real line breaks. Preview builds the plan and prompt but does not create a curation manifest or other file:
 
 ```sh
 pb curate changes
 pb curate changes --run
 ```
 
-With `--run`, the CLI asks for confirmation. `--yes` skips the prompt. In non-interactive contexts, actions requiring confirmation need explicit `--yes`; do not use it as a general default. Read the printed command and check the worktree diff before model execution.
+With `--run`, the CLI asks for confirmation. `--yes` skips the prompt. In non-interactive contexts, actions requiring confirmation need explicit `--yes`; do not use it as a general default. Review the preview (use `--show-prompt` when you need the full command and prompt) and check the worktree diff before model execution.
 
 After explicit consent, the CLI takes a per-repository exclusive lock at `.projectbrain.lock`. Project Brain never removes a stale or existing lock automatically. If a lock exists, inspect its recorded process ID and owner, confirm no live process still owns it, and only then consider manual removal if it is stale. Once the lock is held, the CLI writes the selected input paths as a complete JSON array in a temporary repository-root file named `.projectbrain-curation-<random>.json`, with mode `0600`. The harness prompt refers to this manifest and the bundled workflow rather than embedding the complete inventory in the prompt. The temporary manifest is removed after the harness exits or errors, including interruptions handled by cleanup. Discovery and `changes` exclude files with the `.projectbrain-curation-` prefix.
 

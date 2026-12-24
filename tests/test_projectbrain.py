@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -927,6 +928,110 @@ class CurationTests(ProjectCase):
         self.assertFalse(any(call.args[0][0] == "opencode" for call in run.call_args_list))
         run.assert_not_called()
         self.assertEqual(sorted(self.root.rglob("*")), before)
+
+    def test_default_preview_is_short_and_keeps_actions_visible(self) -> None:
+        self.write("docs/guide.md", "# Guide\n")
+        code, output = self.cli("curate", "initial")
+        self.assertEqual(code, 0, output)
+        self.assertLessEqual(len(output.splitlines()), 12, output)
+        self.assertNotIn("\\u000a", output)
+        self.assertIn("Preview: opencode run", output)
+        self.assertIn("Mode: initial", output)
+        self.assertIn("Inputs: 2 selected input(s)", output)
+        self.assertIn("Preview only. Nothing has run.", output)
+        self.assertIn("Run: pb curate initial --run", output)
+        self.assertIn("Permissions come from your harness.", output)
+        self.assertNotIn("Input manifest (JSON path", output)
+
+    def test_show_prompt_prints_full_command_with_real_line_breaks(self) -> None:
+        self.write("docs/guide.md", "# Guide\n")
+        code, output = self.cli("curate", "initial", "--show-prompt")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Preview only. Nothing has run.", output)
+        self.assertIn("Full command and prompt:", output)
+        self.assertIn("opencode run", output)
+        self.assertIn("Project Brain curation mode: initial", output)
+        self.assertIn("\nRepository: ", output)
+        self.assertNotIn("\\u000a", output)
+
+    def test_inbox_preview_short_and_full_for_hermes(self) -> None:
+        code, _output = self.cli(
+            "configure", "--harness", "hermes", "--model", "model", "--provider", "provider"
+        )
+        self.assertEqual(code, 0)
+        capture(self.root, "Pending evidence", [])
+        before = sorted(path.relative_to(self.root).as_posix() for path in self.root.rglob("*"))
+        code, short = self.cli("curate", "inbox")
+        self.assertEqual(code, 0, short)
+        self.assertLessEqual(len(short.splitlines()), 12, short)
+        self.assertNotIn("\\u000a", short)
+        self.assertIn("Preview: hermes chat --oneshot -q", short)
+        self.assertIn("model=model", short)
+        self.assertIn("Mode: inbox", short)
+        self.assertIn("Inputs: 1 selected input(s)", short)
+        self.assertIn("Preview only. Nothing has run.", short)
+        self.assertIn("Run: pb curate inbox --run", short)
+        code, full = self.cli("curate", "inbox", "--show-prompt")
+        self.assertEqual(code, 0, full)
+        self.assertIn("Full command and prompt:", full)
+        self.assertIn("hermes chat --oneshot -q", full)
+        self.assertIn("Project Brain curation mode: inbox", full)
+        self.assertIn("\nRepository: ", full)
+        self.assertNotIn("\\u000a", full)
+        after = sorted(path.relative_to(self.root).as_posix() for path in self.root.rglob("*"))
+        self.assertEqual(after, before)
+        self.assertFalse((self.root / ".projectbrain-private").exists())
+
+    def test_preview_escapes_repository_control_and_bidi_characters(self) -> None:
+        root = self.base / "repo-\x1b-\u202e"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        (root / "README.md").write_text("# Project\n", encoding="utf-8")
+        (root / "docs").mkdir()
+        (root / "docs/note\x1b.md").write_text("# Note\n", encoding="utf-8")
+        initialize(root, Config())
+        for extra in ((), ("--show-prompt",)):
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
+                code = main(["--root", str(root), "curate", "initial", *extra])
+            output = stream.getvalue()
+            self.assertEqual(code, 0, output)
+            self.assertNotIn("\x1b", output)
+            self.assertNotIn("\u202e", output)
+            self.assertIn("\\u001b", output)
+            self.assertIn("\\u202e", output)
+
+    def test_preview_flags_do_not_change_harness_argv_or_prompt(self) -> None:
+        observed: list[list[str]] = []
+
+        def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            observed.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patched_harness_run(side_effect=fake_run):
+            code, first = self.cli("curate", "initial", "--run", "--yes")
+            self.assertEqual(code, 0, first)
+            code, second = self.cli(
+                "curate", "initial", "--show-prompt", "--run", "--yes"
+            )
+            self.assertEqual(code, 0, second)
+        self.assertEqual(len(observed), 2)
+        first_argv, second_argv = observed
+
+        def normalize(argv: list[str]) -> list[str]:
+            return [re.sub(r"\.projectbrain-curation-[^/']+\.json", "<manifest>", arg)
+                    for arg in argv]
+
+        self.assertEqual(normalize(first_argv), normalize(second_argv))
+        for arg in first_argv + second_argv:
+            self.assertNotIn("--show-prompt", arg)
+
+    def test_show_prompt_run_still_requires_terminal_confirmation(self) -> None:
+        with patched_harness_run() as run:
+            code, output = self.cli("curate", "initial", "--show-prompt", "--run")
+        self.assertEqual(code, 1)
+        self.assertIn("confirmation requires an interactive terminal", output)
+        run.assert_not_called()
 
     def test_empty_inbox_and_changes_no_launch_or_lock(self) -> None:
         for mode in ("inbox", "changes"):
