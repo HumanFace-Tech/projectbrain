@@ -1148,6 +1148,68 @@ class CurationTests(ProjectCase):
         self.assertIn("confirmation requires an interactive terminal", output)
         run.assert_not_called()
 
+    def test_preview_uses_emojis_and_colours_only_when_enabled(self) -> None:
+        self.write("docs/guide.md", "# Guide\n")
+        code, plain = self.cli("curate", "initial")
+        self.assertEqual(code, 0, plain)
+        for marker in ("🗺️", "🧭", "🎯", "🧩", "📥", "🔐", "👀"):
+            self.assertIn(marker, plain)
+        self.assertNotIn("\x1b[", plain)
+        with patch.dict(os.environ, {"FORCE_COLOR": "1", "NO_COLOR": ""}):
+            code, coloured = self.cli("curate", "initial")
+        self.assertEqual(code, 0, coloured)
+        self.assertIn("\x1b[", coloured)
+        self.assertIn("\x1b[0m", coloured)
+        with patch.dict(os.environ, {"FORCE_COLOR": "1", "NO_COLOR": "1"}):
+            code, disabled = self.cli("curate", "initial")
+        self.assertEqual(code, 0, disabled)
+        self.assertNotIn("\x1b[", disabled)
+
+    def test_run_ends_with_mini_report_of_files_facts_and_next_steps(self) -> None:
+        self.write("docs/guide.md", "# Guide\n")
+
+        def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            (self.root / "knowledge/facts.md").write_text(
+                "---\nid: facts\ntitle: Facts\ntype: concept\nstatus: current\n---\n\n"
+                "- Fact one\n- Fact two\n",
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patched_harness_run(side_effect=fake_run):
+            code, output = self.cli("curate", "initial", "--run", "--yes")
+        self.assertEqual(code, 0, output)
+        lines = output.splitlines()
+        report = max(index for index, line in enumerate(lines) if "Mini-report" in line)
+        self.assertTrue(all(
+            any(fragment in line for line in lines[report:])
+            for fragment in ("Files updated: 1", "Facts extracted: 2")
+        ), output)
+        self.assertIn("🧭 Next steps:", output)
+        self.assertIn("git diff", output)
+        self.assertIn("pb lint", output)
+        self.assertIn("pb status", output)
+        self.assertIn("Harness completed; post-run lint passed.", output)
+
+    def test_failed_run_mini_report_suggests_repair_and_retry(self) -> None:
+        self.write("docs/guide.md", "# Guide\n")
+
+        def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            (self.root / "knowledge/broken.md").write_text(
+                "partial edit, not metadata\n", encoding="utf-8"
+            )
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patched_harness_run(side_effect=fake_run):
+            code, output = self.cli("curate", "initial", "--run", "--yes")
+        self.assertEqual(code, 1, output)
+        self.assertIn("Mini-report", output)
+        self.assertIn("Files updated: 1", output)
+        self.assertIn("Facts extracted: 1", output)
+        self.assertIn("Next steps:", output)
+        self.assertIn("Retry when ready: pb curate initial --run", output)
+        self.assertIn("pb lint", output)
+
     def test_empty_inbox_and_changes_no_launch_or_lock(self) -> None:
         for mode in ("inbox", "changes"):
             plan = curation_plan(self.root, mode, Config())

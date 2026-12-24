@@ -73,6 +73,7 @@ from .repository import (
     save_config,
 )
 from .sensitivity_approval import DestinationState
+from .terminal import paint
 from .validation import LIMITS, validate
 
 
@@ -808,24 +809,27 @@ def execute(args: argparse.Namespace) -> int:
             binding = claude_pre_dispatch_check(root, selection, args)
         plan = curation_plan(root, args.mode, config)
         if plan.review:
-            print(literal_text(plan.review))
+            print(paint("🗺️  " + literal_text(plan.review), "cyan"))
         if plan.no_work:
-            print(literal_text(plan.message or "No pending work; no harness launched."))
+            print(paint(
+                "📭 " + literal_text(plan.message or "No pending work; no harness launched."),
+                "yellow", "bold",
+            ))
             return 0
         placeholder = "<prompt omitted; use --show-prompt>"
         short_argv = [placeholder if arg == plan.prompt else arg for arg in plan.argv]
-        print("Preview: " + literal_text(shlex.join(short_argv)))
-        print(literal_text(selection_line(selection)))
-        print("Mode: " + literal_text(plan.mode))
-        print(f"Inputs: {len(plan.inputs)} selected input(s)")
-        print("Permissions come from your harness. Use a disposable worktree/container for hard isolation. Partial edits are retained on failure.")
+        print(paint("Preview: " + literal_text(shlex.join(short_argv)) + " 🧭", "cyan", "bold"))
+        print(paint("🎯 " + literal_text(selection_line(selection)), "dim"))
+        print(paint("🧩 Mode: " + literal_text(plan.mode), "bold"))
+        print(paint(f"📥 Inputs: {len(plan.inputs)} selected input(s)", "bold"))
+        print(paint("🔐 Permissions come from your harness. Use a disposable worktree/container for hard isolation. Partial edits are retained on failure.", "yellow"))
         if plan.inherited_model:
-            print("Warning: model inherited from harness; provider, cost and endpoint are unknown to Project Brain.")
+            print(paint("⚠️  Warning: model inherited from harness; provider, cost and endpoint are unknown to Project Brain.", "yellow"))
         if args.show_prompt:
-            print("Full command and prompt:")
+            print(paint("Full command and prompt:", "cyan", "bold"))
             print(literal_multiline_text(shlex.join(plan.argv)))
         if not args.run:
-            print("Preview only. Nothing has run.")
+            print(paint("👀 Preview only. Nothing has run.", "magenta", "bold"))
             run_argv = ["pb", "curate", plan.mode, "--run"]
             for flag, value in (
                 ("--harness", args.harness),
@@ -843,7 +847,7 @@ def execute(args: argparse.Namespace) -> int:
                 current = Path.cwd()
             if plan.root != current:
                 run_argv.extend(["--root", str(plan.root)])
-            print("Run: " + literal_text(shlex.join(run_argv)))
+            print(paint("Run: " + literal_text(shlex.join(run_argv)), "green", "bold"))
             return 0
         if not args.yes and not confirm("Run this curation plan?"):
             print("Cancelled.")

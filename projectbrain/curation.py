@@ -6,6 +6,7 @@ import re
 import subprocess
 import tempfile
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from .repository import (
     read_text,
     secret_name,
 )
+from .terminal import paint
 from .validation import validate
 
 MODES = ("initial", "inbox", "changes", "lint", "full")
@@ -71,6 +73,128 @@ CLAUDE_CURATION_UNAVAILABLE = (
     "--claude-endpoint and an explicit --model; the interactive menu cannot "
     "supply them. No harness was launched."
 )
+
+
+_KNOWLEDGE_CONTROLS = frozenset(
+    {"index.md", "SCHEMA.md", "curation-log.md", "inbox/SCHEMA.md"}
+)
+
+
+def _knowledge_snapshot(root: Path, knowledge_path: str) -> dict[str, bytes]:
+    """Best-effort read-only snapshot of the configured knowledge directory."""
+    base = root / knowledge_path
+    snapshot: dict[str, bytes] = {}
+    try:
+        if base.is_symlink() or not base.is_dir():
+            return snapshot
+        for directory, dirnames, filenames in os.walk(base, followlinks=False):
+            current = Path(directory)
+            dirnames[:] = sorted(
+                name for name in dirnames
+                if not (current / name).is_symlink()
+            )
+            for name in sorted(filenames):
+                path = current / name
+                try:
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    snapshot[path.relative_to(base).as_posix()] = path.read_bytes()
+                except OSError:
+                    continue
+    except OSError:
+        return snapshot
+    return snapshot
+
+
+def _substantive_lines(text: str) -> list[str]:
+    """Body lines that can carry a fact, ignoring frontmatter and headings."""
+    lines = text.splitlines()
+    start = 0
+    if lines and lines[0].strip() == "---":
+        for index in range(1, len(lines)):
+            if lines[index].strip() == "---":
+                start = index + 1
+                break
+    result: list[str] = []
+    fenced = False
+    for line in lines[start:]:
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        if fenced or not stripped or stripped.startswith("#"):
+            continue
+        if re.fullmatch(r"[-*_]{3,}", stripped):
+            continue
+        result.append(stripped)
+    return result
+
+
+def _knowledge_change_summary(
+    before: dict[str, bytes], after: dict[str, bytes]
+) -> tuple[int, int]:
+    """Count changed knowledge files and newly added substantive fact lines."""
+    files_updated = 0
+    facts_extracted = 0
+    for relative in sorted(set(before) | set(after)):
+        old = before.get(relative)
+        new = after.get(relative)
+        if old == new:
+            continue
+        files_updated += 1
+        if new is None or not relative.endswith(".md"):
+            continue
+        if relative in _KNOWLEDGE_CONTROLS or relative.startswith("inbox/"):
+            continue
+        old_lines = _substantive_lines(
+            old.decode("utf-8", errors="replace") if old is not None else ""
+        )
+        new_lines = _substantive_lines(new.decode("utf-8", errors="replace"))
+        added = Counter(new_lines) - Counter(old_lines)
+        facts_extracted += sum(added.values())
+    return files_updated, facts_extracted
+
+
+def _print_curation_report(
+    mode: str, files_updated: int, facts_extracted: int, *,
+    outcome: str, inbox_mode: bool,
+) -> None:
+    """End a curation attempt with a short, readable mini-report."""
+    print(paint("────────────────────────────────────────", "dim"))
+    print(paint(
+        f"📊 Mini-report & suggestions — files updated: {files_updated}, "
+        f"facts extracted: {facts_extracted}",
+        "cyan", "bold",
+    ))
+    file_color = "green" if files_updated else "dim"
+    fact_color = "green" if facts_extracted else "dim"
+    print(paint(f"   📝 Files updated: {files_updated}", file_color))
+    print(paint(f"   💡 Facts extracted: {facts_extracted}", fact_color))
+    print(paint("   🧭 Next steps:", "bold"))
+    if outcome == "no_work":
+        suggestions = [
+            "Add documentation or capture pending notes, then preview again: "
+            f"pb curate {literal_text(mode)}",
+            "Check project status: pb status",
+        ]
+    elif outcome == "success":
+        suggestions = [
+            "Review the diff: git diff",
+            "Validate knowledge: pb lint",
+            "Check project status: pb status",
+        ]
+        if inbox_mode:
+            suggestions.insert(
+                0, "Review the receipts and follow the inbox guidance above."
+            )
+    else:
+        suggestions = [
+            "Review the diff and repair any partial edits: git diff",
+            "Re-run lint after fixes: pb lint",
+            f"Retry when ready: pb curate {literal_text(mode)} --run",
+        ]
+    for suggestion in suggestions:
+        print(paint("      • " + literal_text(suggestion), "dim"))
 
 
 def _record_history(
@@ -404,7 +528,12 @@ def run_curation(
                 "inbox selection changed since the preview; review the plan again"
             )
     if plan.no_work:
-        print(plan.message or "No pending work; no harness launched.")
+        print(paint("📭 " + literal_text(
+            plan.message or "No pending work; no harness launched."
+        ), "yellow", "bold"))
+        _print_curation_report(
+            plan.mode, 0, 0, outcome="no_work", inbox_mode=plan.mode == "inbox"
+        )
         return 0
     if not confirmed:
         raise ProjectBrainError("curation requires explicit consent")
@@ -422,6 +551,7 @@ def run_curation(
         manifest = Path(manifest_name)
         outcome: str | None = None
         started_at_ms: int | None = None
+        knowledge_before = _knowledge_snapshot(plan.root, config.knowledge_path)
         try:
             try:
                 with os.fdopen(manifest_fd, "w", encoding="utf-8") as stream:
@@ -484,14 +614,31 @@ def run_curation(
             issues = validate(plan.root)
             for issue in issues:
                 print(literal_text(f"{issue.severity}: {issue.path}: {issue.message}"))
+            knowledge_after = _knowledge_snapshot(plan.root, config.knowledge_path)
+            files_updated, facts_extracted = _knowledge_change_summary(
+                knowledge_before, knowledge_after
+            )
+            succeeded = code == 0 and not issues
             if code or issues:
-                print("Curation failed or post-run lint failed. Partial edits retained; review the diff. Inputs are not automatically acknowledged.")
+                print(paint(
+                    "❌ Curation failed or post-run lint failed. Partial edits retained; "
+                    "review the diff. Inputs are not automatically acknowledged.",
+                    "red", "bold",
+                ))
             else:
-                print("Harness completed; post-run lint passed. Review the diff.")
+                print(paint(
+                    "✅ Harness completed; post-run lint passed. Review the diff.",
+                    "green", "bold",
+                ))
                 if plan.mode == "inbox":
                     print(INBOX_REVIEW_GUIDANCE)
+            _print_curation_report(
+                plan.mode, files_updated, facts_extracted,
+                outcome="success" if succeeded else "failure",
+                inbox_mode=plan.mode == "inbox",
+            )
             if outcome != "failure":
-                outcome = "success" if code == 0 and not issues else "partial"
+                outcome = "success" if succeeded else "partial"
             return code if code > 0 else (1 if code < 0 or issues else 0)
         except KeyboardInterrupt:
             if started_at_ms is not None:
