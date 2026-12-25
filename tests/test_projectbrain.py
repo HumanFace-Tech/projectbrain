@@ -626,6 +626,67 @@ class InstallerTests(ProjectCase):
         self.assertIn("\\U0001f4ca", result.stdout)
         self.assertNotIn("Traceback", result.stderr)
 
+    def test_latin1_stdout_curate_preview_and_show_prompt(self) -> None:
+        self.write("docs/guide.md", "# Guide\n")
+        initialize(self.root, Config(harness="opencode", model="acme/alpha"))
+        for extra in ((), ("--show-prompt",)):
+            with self.subTest(extra=extra):
+                result = subprocess.run(
+                    [sys.executable, "-m", "projectbrain", "--root", str(self.root),
+                     "curate", "initial", *extra],
+                    cwd=Path(__file__).resolve().parents[1],
+                    env={**os.environ, "PYTHONIOENCODING": "latin-1:strict"},
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Preview: opencode run --model acme/alpha", result.stdout)
+                self.assertIn("Preview only. Nothing has run.", result.stdout)
+                self.assertIn("\\U0001f4e5", result.stdout)
+                if extra:
+                    self.assertIn("Full command and prompt:", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_latin1_stdout_curate_run_mini_report(self) -> None:
+        self.write("docs/guide.md", "# Guide\n")
+        initialize(self.root, Config(harness="opencode", model="acme/alpha"))
+        binary = self.base / "bin"
+        binary.mkdir()
+        executable = binary / "opencode"
+        executable.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(0)\n")
+        executable.chmod(0o755)
+        result = subprocess.run(
+            [sys.executable, "-m", "projectbrain", "--root", str(self.root),
+             "curate", "initial", "--run", "--yes"],
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ,
+                 "PYTHONIOENCODING": "latin-1:strict",
+                 "PATH": str(binary) + os.pathsep + os.environ.get("PATH", "")},
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Harness completed; post-run lint passed.", result.stdout)
+        self.assertIn("Mini-report", result.stdout)
+        self.assertIn("\\U0001f4ca", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_non_utf8_stdout_curate_no_work_message(self) -> None:
+        self.write("src/main.py", "pass\n")
+        initialize(self.root, Config(harness="opencode", model="acme/alpha"))
+        for encoding in ("ascii:strict", "latin-1:strict"):
+            for extra in ((), ("--run", "--yes")):
+                with self.subTest(encoding=encoding, extra=extra):
+                    result = subprocess.run(
+                        [sys.executable, "-m", "projectbrain", "--root", str(self.root),
+                         "curate", "initial", *extra],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env={**os.environ, "PYTHONIOENCODING": encoding},
+                        text=True, capture_output=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("No pending work", result.stdout)
+                    self.assertIn("\\U0001f4ed", result.stdout)
+                    self.assertNotIn("Traceback", result.stderr)
+
     def test_plain_and_dotdot_profiles_have_no_link_notice(self) -> None:
         (self.home / "child").mkdir()
         for home in (self.home, self.home / "child/.."):
@@ -1186,6 +1247,13 @@ class CurationTests(ProjectCase):
         self.assertEqual(code, 1)
         self.assertIn("confirmation requires an interactive terminal", output)
         run.assert_not_called()
+
+    def test_preview_line_has_no_mode_emoji_suffix(self) -> None:
+        self.write("docs/guide.md", "# Guide\n")
+        code, output = self.cli("curate", "initial")
+        self.assertEqual(code, 0, output)
+        preview = next(line for line in output.splitlines() if line.startswith("Preview:"))
+        self.assertNotIn("🧭", preview)
 
     def test_preview_uses_emojis_and_colours_only_when_enabled(self) -> None:
         self.write("docs/guide.md", "# Guide\n")
