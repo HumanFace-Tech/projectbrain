@@ -587,6 +587,45 @@ class InstallerTests(ProjectCase):
                 self.assertNotIn("Traceback", result.stderr)
                 self.assertEqual(list(target.iterdir()), [])
 
+    def test_ascii_stdout_curate_preview(self) -> None:
+        self.write("docs/guide.md", "# Guide\n")
+        initialize(self.root, Config(harness="opencode", model="acme/alpha"))
+        result = subprocess.run(
+            [sys.executable, "-m", "projectbrain", "--root", str(self.root),
+             "curate", "initial"],
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, "PYTHONIOENCODING": "ascii:strict"},
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Preview: opencode run --model acme/alpha", result.stdout)
+        self.assertIn("Preview only. Nothing has run.", result.stdout)
+        self.assertIn("\\U0001f4e5", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_ascii_stdout_curate_run_mini_report(self) -> None:
+        self.write("docs/guide.md", "# Guide\n")
+        initialize(self.root, Config(harness="opencode", model="acme/alpha"))
+        binary = self.base / "bin"
+        binary.mkdir()
+        executable = binary / "opencode"
+        executable.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(0)\n")
+        executable.chmod(0o755)
+        result = subprocess.run(
+            [sys.executable, "-m", "projectbrain", "--root", str(self.root),
+             "curate", "initial", "--run", "--yes"],
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ,
+                 "PYTHONIOENCODING": "ascii:strict",
+                 "PATH": str(binary) + os.pathsep + os.environ.get("PATH", "")},
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Harness completed; post-run lint passed.", result.stdout)
+        self.assertIn("Mini-report", result.stdout)
+        self.assertIn("\\U0001f4ca", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_plain_and_dotdot_profiles_have_no_link_notice(self) -> None:
         (self.home / "child").mkdir()
         for home in (self.home, self.home / "child/.."):
@@ -1181,6 +1220,7 @@ class CurationTests(ProjectCase):
         self.assertEqual(code, 0, output)
         lines = output.splitlines()
         report = max(index for index, line in enumerate(lines) if "Mini-report" in line)
+        self.assertEqual(lines[report].strip(), "📊 Mini-report")
         self.assertTrue(all(
             any(fragment in line for line in lines[report:])
             for fragment in ("Files updated: 1", "Facts extracted: 2")

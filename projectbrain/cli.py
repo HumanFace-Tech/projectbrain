@@ -809,27 +809,29 @@ def execute(args: argparse.Namespace) -> int:
             binding = claude_pre_dispatch_check(root, selection, args)
         plan = curation_plan(root, args.mode, config)
         if plan.review:
-            print(paint("🗺️  " + literal_text(plan.review), "cyan"))
+            print(console_text(paint("🗺️  " + literal_text(plan.review), "cyan")))
         if plan.no_work:
-            print(paint(
+            print(console_text(paint(
                 "📭 " + literal_text(plan.message or "No pending work; no harness launched."),
                 "yellow", "bold",
-            ))
+            )))
             return 0
         placeholder = "<prompt omitted; use --show-prompt>"
         short_argv = [placeholder if arg == plan.prompt else arg for arg in plan.argv]
-        print(paint("Preview: " + literal_text(shlex.join(short_argv)) + " 🧭", "cyan", "bold"))
-        print(paint("🎯 " + literal_text(selection_line(selection)), "dim"))
-        print(paint("🧩 Mode: " + literal_text(plan.mode), "bold"))
-        print(paint(f"📥 Inputs: {len(plan.inputs)} selected input(s)", "bold"))
-        print(paint("🔐 Permissions come from your harness. Use a disposable worktree/container for hard isolation. Partial edits are retained on failure.", "yellow"))
+        print(console_text(paint(
+            "Preview: " + literal_text(shlex.join(short_argv)), "cyan", "bold"
+        )))
+        print(console_text(paint("🎯 " + literal_text(selection_line(selection)), "dim")))
+        print(console_text(paint("🧭 🧩 Mode: " + literal_text(plan.mode), "bold")))
+        print(console_text(paint(f"📥 Inputs: {len(plan.inputs)} selected input(s)", "bold")))
+        print(console_text(paint("🔐 Permissions come from your harness. Use a disposable worktree/container for hard isolation. Partial edits are retained on failure.", "yellow")))
         if plan.inherited_model:
-            print(paint("⚠️  Warning: model inherited from harness; provider, cost and endpoint are unknown to Project Brain.", "yellow"))
+            print(console_text(paint("⚠️  Warning: model inherited from harness; provider, cost and endpoint are unknown to Project Brain.", "yellow")))
         if args.show_prompt:
-            print(paint("Full command and prompt:", "cyan", "bold"))
-            print(literal_multiline_text(shlex.join(plan.argv)))
+            print(console_text(paint("Full command and prompt:", "cyan", "bold")))
+            print(console_text(literal_multiline_text(shlex.join(plan.argv))))
         if not args.run:
-            print(paint("👀 Preview only. Nothing has run.", "magenta", "bold"))
+            print(console_text(paint("👀 Preview only. Nothing has run.", "magenta", "bold")))
             run_argv = ["pb", "curate", plan.mode, "--run"]
             for flag, value in (
                 ("--harness", args.harness),
@@ -847,7 +849,7 @@ def execute(args: argparse.Namespace) -> int:
                 current = Path.cwd()
             if plan.root != current:
                 run_argv.extend(["--root", str(plan.root)])
-            print(paint("Run: " + literal_text(shlex.join(run_argv)), "green", "bold"))
+            print(console_text(paint("Run: " + literal_text(shlex.join(run_argv)), "green", "bold")))
             return 0
         if not args.yes and not confirm("Run this curation plan?"):
             print("Cancelled.")

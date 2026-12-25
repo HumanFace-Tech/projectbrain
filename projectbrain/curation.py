@@ -19,7 +19,7 @@ from .ingestion import (
     classify_inbox,
     verify_input_digest,
 )
-from .installer import ASSETS, literal_text
+from .installer import ASSETS, console_text, literal_text
 from .repository import (
     CONFIG_NAME,
     CURATION_LOCK,
@@ -160,17 +160,13 @@ def _print_curation_report(
     outcome: str, inbox_mode: bool,
 ) -> None:
     """End a curation attempt with a short, readable mini-report."""
-    print(paint("────────────────────────────────────────", "dim"))
-    print(paint(
-        f"📊 Mini-report & suggestions — files updated: {files_updated}, "
-        f"facts extracted: {facts_extracted}",
-        "cyan", "bold",
-    ))
+    print(console_text(paint("────────────────────────────────────────", "dim")))
+    print(console_text(paint("📊 Mini-report", "cyan", "bold")))
     file_color = "green" if files_updated else "dim"
     fact_color = "green" if facts_extracted else "dim"
-    print(paint(f"   📝 Files updated: {files_updated}", file_color))
-    print(paint(f"   💡 Facts extracted: {facts_extracted}", fact_color))
-    print(paint("   🧭 Next steps:", "bold"))
+    print(console_text(paint(f"   📝 Files updated: {files_updated}", file_color)))
+    print(console_text(paint(f"   💡 Facts extracted: {facts_extracted}", fact_color)))
+    print(console_text(paint("   🧭 Next steps:", "bold")))
     if outcome == "no_work":
         suggestions = [
             (
@@ -196,7 +192,7 @@ def _print_curation_report(
             f"Retry when ready: pb curate {literal_text(mode)} --run",
         ]
     for suggestion in suggestions:
-        print(paint("      • " + literal_text(suggestion), "dim"))
+        print(console_text(paint("      • " + literal_text(suggestion), "dim")))
 
 
 def _record_history(
@@ -530,9 +526,9 @@ def run_curation(
                 "inbox selection changed since the preview; review the plan again"
             )
     if plan.no_work:
-        print(paint("📭 " + literal_text(
+        print(console_text(paint("📭 " + literal_text(
             plan.message or "No pending work; no harness launched."
-        ), "yellow", "bold"))
+        ), "yellow", "bold")))
         _print_curation_report(
             plan.mode, 0, 0, outcome="no_work", inbox_mode=plan.mode == "inbox"
         )
@@ -577,19 +573,19 @@ def run_curation(
                         executable=argv[0],
                     )
                     if dispatched.reported_models:
-                        print(literal_text(
+                        print(console_text(literal_text(
                             "Upstream reported model: "
                             + ", ".join(dispatched.reported_models)
-                        ))
+                        )))
                     if dispatched.forwarded == 0 or dispatched.refused:
-                        print(literal_text(
+                        print(console_text(literal_text(
                             f"Approved Claude route: {dispatched.forwarded} "
                             f"forwarded, {dispatched.refused} refused."
-                        ))
+                        )))
                     if dispatched.report:
-                        print(literal_text("Model report: " + dispatched.report))
+                        print(console_text(literal_text("Model report: " + dispatched.report)))
                     if not dispatched.ok:
-                        print(literal_text(f"Claude dispatch: {dispatched.reason}"))
+                        print(console_text(literal_text(f"Claude dispatch: {dispatched.reason}")))
                     code = 0 if dispatched.ok else 1
                     if not dispatched.ok:
                         outcome = "failure"
@@ -598,7 +594,7 @@ def run_curation(
                         result = subprocess.run(argv, cwd=plan.root, env=env, check=False)
                         code = result.returncode
                     except OSError as exc:
-                        print(f"Harness launch failed: {exc}")
+                        print(console_text(f"Harness launch failed: {exc}"))
                         code = 1
                         outcome = "failure"
             finally:
@@ -608,32 +604,32 @@ def run_curation(
                     for relative_path, expected_digest in plan.input_digests.items():
                         verify_input_digest(plan.root, relative_path, expected_digest)
                 except ProjectBrainError:
-                    print("A selected receipt changed or became unreadable during curation. Review the diff.")
+                    print(console_text("A selected receipt changed or became unreadable during curation. Review the diff."))
                     code = code or 1
                 if _private_storage_present(plan.root):
-                    print("Private storage appeared during curation. Review it locally before proceeding.")
+                    print(console_text("Private storage appeared during curation. Review it locally before proceeding."))
                     code = code or 1
             issues = validate(plan.root)
             for issue in issues:
-                print(literal_text(f"{issue.severity}: {issue.path}: {issue.message}"))
+                print(console_text(literal_text(f"{issue.severity}: {issue.path}: {issue.message}")))
             knowledge_after = _knowledge_snapshot(plan.root, config.knowledge_path)
             files_updated, facts_extracted = _knowledge_change_summary(
                 knowledge_before, knowledge_after
             )
             succeeded = code == 0 and not issues
             if code or issues:
-                print(paint(
+                print(console_text(paint(
                     "❌ Curation failed or post-run lint failed. Partial edits retained; "
                     "review the diff. Inputs are not automatically acknowledged.",
                     "red", "bold",
-                ))
+                )))
             else:
-                print(paint(
+                print(console_text(paint(
                     "✅ Harness completed; post-run lint passed. Review the diff.",
                     "green", "bold",
-                ))
+                )))
                 if plan.mode == "inbox":
-                    print(INBOX_REVIEW_GUIDANCE)
+                    print(console_text(INBOX_REVIEW_GUIDANCE))
             _print_curation_report(
                 plan.mode, files_updated, facts_extracted,
                 outcome="success" if succeeded else "failure",
