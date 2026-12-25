@@ -822,7 +822,7 @@ def execute(args: argparse.Namespace) -> int:
             "Preview: " + literal_text(shlex.join(short_argv)), "cyan", "bold"
         )))
         print(console_text(paint("🎯 " + literal_text(selection_line(selection)), "dim")))
-        print(console_text(paint("🧭 🧩 Mode: " + literal_text(plan.mode), "bold")))
+        print(console_text(paint("🧭 Mode: " + literal_text(plan.mode), "bold")))
         print(console_text(paint(f"📥 Inputs: {len(plan.inputs)} selected input(s)", "bold")))
         print(console_text(paint("🔐 Permissions come from your harness. Use a disposable worktree/container for hard isolation. Partial edits are retained on failure.", "yellow")))
         if plan.inherited_model:

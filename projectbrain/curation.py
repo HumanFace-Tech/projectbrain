@@ -165,7 +165,10 @@ def _print_curation_report(
     file_color = "green" if files_updated else "dim"
     fact_color = "green" if facts_extracted else "dim"
     print(console_text(paint(f"   📝 Files updated: {files_updated}", file_color)))
-    print(console_text(paint(f"   💡 Facts extracted: {facts_extracted}", fact_color)))
+    line_label = "new line" if facts_extracted == 1 else "new lines"
+    print(console_text(paint(
+        f"   💡 Facts extracted: about {facts_extracted} ({line_label})", fact_color
+    )))
     print(console_text(paint("   🧭 Next steps:", "bold")))
     if outcome == "no_work":
         suggestions = [

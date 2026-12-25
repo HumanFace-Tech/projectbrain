@@ -1259,8 +1259,10 @@ class CurationTests(ProjectCase):
         self.write("docs/guide.md", "# Guide\n")
         code, plain = self.cli("curate", "initial")
         self.assertEqual(code, 0, plain)
-        for marker in ("🗺️", "🧭", "🎯", "🧩", "📥", "🔐", "👀"):
+        for marker in ("🗺️", "🧭", "🎯", "📥", "🔐", "👀"):
             self.assertIn(marker, plain)
+        self.assertIn("🧭 Mode: initial", plain)
+        self.assertNotIn("🧭 🧩", plain)
         self.assertNotIn("\x1b[", plain)
         with patch.dict(os.environ, {"FORCE_COLOR": "1", "NO_COLOR": ""}):
             code, coloured = self.cli("curate", "initial")
@@ -1291,7 +1293,9 @@ class CurationTests(ProjectCase):
         self.assertEqual(lines[report].strip(), "📊 Mini-report")
         self.assertTrue(all(
             any(fragment in line for line in lines[report:])
-            for fragment in ("Files updated: 1", "Facts extracted: 2")
+            for fragment in (
+                "Files updated: 1", "Facts extracted: about 2 (new lines)"
+            )
         ), output)
         self.assertIn("🧭 Next steps:", output)
         self.assertIn("git diff", output)
@@ -1313,7 +1317,7 @@ class CurationTests(ProjectCase):
         self.assertEqual(code, 1, output)
         self.assertIn("Mini-report", output)
         self.assertIn("Files updated: 1", output)
-        self.assertIn("Facts extracted: 1", output)
+        self.assertIn("Facts extracted: about 1 (new line)", output)
         self.assertIn("Next steps:", output)
         self.assertIn("Retry when ready: pb curate initial --run", output)
         self.assertIn("pb lint", output)
@@ -1340,7 +1344,7 @@ class CurationTests(ProjectCase):
         self.assertIn("Harness completed; post-run lint passed.", output)
         self.assertIn("Mini-report", output)
         self.assertIn("Files updated: 1", output)
-        self.assertIn("Facts extracted: 2", output)
+        self.assertIn("Facts extracted: about 2 (new lines)", output)
         self.assertIn("🧭 Next steps:", output)
         self.assertIn("Review the receipts and follow the inbox guidance above.", output)
         self.assertIn("pb lint", output)
@@ -1385,7 +1389,7 @@ class CurationTests(ProjectCase):
         output = stream.getvalue()
         self.assertIn("Mini-report", output)
         self.assertIn("Files updated: 0", output)
-        self.assertIn("Facts extracted: 0", output)
+        self.assertIn("Facts extracted: about 0 (new lines)", output)
         self.assertIn("🧭 Next steps:", output)
         self.assertIn("pb status", output.rstrip().splitlines()[-1])
 
@@ -1397,6 +1401,7 @@ class CurationTests(ProjectCase):
                 self.assertIn("--show-prompt", text)
                 self.assertIn("mini-report", text)
                 self.assertIn("preview", text.lower())
+                self.assertIn("estimat", text.lower())
 
     def test_empty_inbox_and_changes_no_launch_or_lock(self) -> None:
         for mode in ("inbox", "changes"):
