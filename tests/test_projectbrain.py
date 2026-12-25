@@ -1251,9 +1251,9 @@ class CurationTests(ProjectCase):
             )
             return subprocess.CompletedProcess(argv, 0)
 
-        with patch.dict(os.environ, {"FORCE_COLOR": "1", "NO_COLOR": ""}):
-            with patched_harness_run(side_effect=fake_run):
-                code, output = self.cli("curate", "initial", "--run", "--yes")
+        with patch.dict(os.environ, {"FORCE_COLOR": "1", "NO_COLOR": ""}), \
+                patched_harness_run(side_effect=fake_run):
+            code, output = self.cli("curate", "initial", "--run", "--yes")
         self.assertEqual(code, 0, output)
         self.assertIn("\x1b[", output)
         self.assertIn("\x1b[0m", output)
@@ -1270,9 +1270,8 @@ class CurationTests(ProjectCase):
         plan = curation_plan(root, "initial", Config())
         self.assertTrue(plan.no_work)
         stream = io.StringIO()
-        with patched_harness_run() as run:
-            with contextlib.redirect_stdout(stream):
-                code = run_curation(plan, confirmed=True)
+        with patched_harness_run() as run, contextlib.redirect_stdout(stream):
+            code = run_curation(plan, confirmed=True)
         self.assertEqual(code, 0, stream.getvalue())
         run.assert_not_called()
         output = stream.getvalue()

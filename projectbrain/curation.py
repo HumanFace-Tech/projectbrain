@@ -173,8 +173,10 @@ def _print_curation_report(
     print(paint("   🧭 Next steps:", "bold"))
     if outcome == "no_work":
         suggestions = [
-            "Add documentation or capture pending notes, then preview again: "
-            f"pb curate {literal_text(mode)}",
+            (
+                "Add documentation or capture pending notes, then preview again: "
+                f"pb curate {literal_text(mode)}"
+            ),
             "Check project status: pb status",
         ]
     elif outcome == "success":
