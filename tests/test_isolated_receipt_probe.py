@@ -322,7 +322,12 @@ class FailClosedTests(SealedCase):
         self.assertEqual(outcome.reason, "the sandbox runtime is unavailable")
 
     def test_missing_namespaces_are_reported_as_unavailable(self) -> None:
+        runtime = probe.SandboxRuntime(bwrap="/nonexistent/bwrap", files=())
         with patch.object(
+            probe, "detect_runtime", return_value=runtime
+        ), patch.object(
+            probe, "runtime_is_approved", return_value=True
+        ), patch.object(
             probe,
             "sandbox_available",
             return_value=(False, "the sandbox namespaces are unavailable"),
@@ -330,6 +335,7 @@ class FailClosedTests(SealedCase):
             outcome = probe.run_probe(self.root, self.approval(), probe.ProbeConfig())
         self.assertEqual(outcome.status, "unavailable")
         self.assertEqual(outcome.reason, "the sandbox namespaces are unavailable")
+        self.assertEqual(outcome.cleanup, probe.CLEANUP_UNKNOWN)
 
     def test_a_runtime_that_is_not_the_host_approved_one_is_refused(self) -> None:
         runtime = probe.SandboxRuntime(bwrap="/nonexistent/bwrap", files=())
