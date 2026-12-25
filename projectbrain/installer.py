@@ -93,6 +93,15 @@ def literal_text(value: object) -> str:
                    for c in str(value))
 
 
+def literal_multiline_text(value: object) -> str:
+    """Escape control characters except newlines so multi-line prompts display."""
+    return "".join(
+        c if (c == "\n" or not unicodedata.category(c).startswith("C"))
+        else f"\\u{ord(c):04x}"
+        for c in str(value)
+    )
+
+
 def install_preview(plan: InstallPlan, summary: InstallSummary) -> list[str]:
     """Shared status output; encoding fallback is applied by the console caller."""
     name = HARNESS_NAMES[plan.harness]

@@ -28,18 +28,20 @@ The default curation mode is `inbox`. CLI modes are:
 
 ## Preview and consent
 
-The CLI previews unless you pass `--run`. Preview builds the plan and prompt but does not create a curation manifest or other file:
+The CLI previews unless you pass `--run`. By default the preview is a short, emoji-labelled summary: the effective harness and model, the curation mode, the selected input count and review notes, the permissions note, any inherited-model warning, and the `pb` command that would run the plan. Colour is used on an interactive terminal and can be disabled with `NO_COLOR` (`FORCE_COLOR` or `CLICOLOR_FORCE` forces it for logs and tests). Add `--show-prompt` to print the full harness command and prompt with real line breaks. Preview builds the plan and prompt but does not create a curation manifest or other file:
 
 ```sh
 pb curate changes
 pb curate changes --run
 ```
 
-With `--run`, the CLI asks for confirmation. `--yes` skips the prompt. In non-interactive contexts, actions requiring confirmation need explicit `--yes`; do not use it as a general default. Read the printed command and check the worktree diff before model execution.
+With `--run`, the CLI asks for confirmation. `--yes` skips the prompt. In non-interactive contexts, actions requiring confirmation need explicit `--yes`; do not use it as a general default. Review the preview (use `--show-prompt` when you need the full command and prompt) and check the worktree diff before model execution.
 
 After explicit consent, the CLI takes a per-repository exclusive lock at `.projectbrain.lock`. Project Brain never removes a stale or existing lock automatically. If a lock exists, inspect its recorded process ID and owner, confirm no live process still owns it, and only then consider manual removal if it is stale. Once the lock is held, the CLI writes the selected input paths as a complete JSON array in a temporary repository-root file named `.projectbrain-curation-<random>.json`, with mode `0600`. The harness prompt refers to this manifest and the bundled workflow rather than embedding the complete inventory in the prompt. The temporary manifest is removed after the harness exits or errors, including interruptions handled by cleanup. Discovery and `changes` exclude files with the `.projectbrain-curation-` prefix.
 
 A process failure or lint finding can leave partial knowledge edits; the CLI retains those edits and reports the failure. Review or repair them rather than resetting the worktree.
+
+Each run ends with a mini-report showing the number of knowledge files updated, the number of newly added substantive Markdown lines counted as extracted facts (excluding control files and inbox receipts), and suggested next steps such as reviewing the diff, running `pb lint`, and checking `pb status`. The report is informational; it does not prove semantic correctness or acknowledge inputs.
 
 The CLI validates after the harness returns. The CLI prompt tells the harness to draft a cited shelf page for supported facts that are not already on the shelf, report unresolved inputs, and leave the receipts and journal unchanged. A successful inbox run prints the next manual review steps. Check the original evidence and shelf diff before acknowledging a reconciled receipt through the [journal](#inbox-journal-transitions). Lint does not check whether the draft's claims are true. The CLI does not maintain a durable per-source semantic review cursor.
 

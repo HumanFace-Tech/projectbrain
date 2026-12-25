@@ -55,6 +55,7 @@ from .installer import (
     console_text,
     install_plan,
     install_preview,
+    literal_multiline_text,
     literal_text,
     profile_notice,
     summarize_install,
@@ -72,6 +73,7 @@ from .repository import (
     save_config,
 )
 from .sensitivity_approval import DestinationState
+from .terminal import paint
 from .validation import LIMITS, validate
 
 
@@ -112,6 +114,11 @@ def parser() -> argparse.ArgumentParser:
             item.add_argument("mode", choices=MODES, nargs="?", default="inbox")
             item.add_argument("--run", action="store_true", help="execute after confirmation (default is preview)")
             item.add_argument("--yes", action="store_true")
+            item.add_argument(
+                "--show-prompt",
+                action="store_true",
+                help="show the full harness command and prompt in the preview",
+            )
             item.add_argument(
                 "--claude-policy",
                 type=Path,
@@ -802,17 +809,47 @@ def execute(args: argparse.Namespace) -> int:
             binding = claude_pre_dispatch_check(root, selection, args)
         plan = curation_plan(root, args.mode, config)
         if plan.review:
-            print(literal_text(plan.review))
+            print(console_text(paint("🗺️  " + literal_text(plan.review), "cyan")))
         if plan.no_work:
-            print(literal_text(plan.message or "No pending work; no harness launched."))
+            print(console_text(paint(
+                "📭 " + literal_text(plan.message or "No pending work; no harness launched."),
+                "yellow", "bold",
+            )))
             return 0
-        print("Preview: " + literal_text(shlex.join(plan.argv)))
-        print(selection_line(selection))
-        print("Permissions come from your harness. Use a disposable worktree/container for hard isolation. Partial edits are retained on failure.")
+        placeholder = "<prompt omitted; use --show-prompt>"
+        short_argv = [placeholder if arg == plan.prompt else arg for arg in plan.argv]
+        print(console_text(paint(
+            "Preview: " + literal_text(shlex.join(short_argv)), "cyan", "bold"
+        )))
+        print(console_text(paint("🎯 " + literal_text(selection_line(selection)), "dim")))
+        print(console_text(paint("🧭 🧩 Mode: " + literal_text(plan.mode), "bold")))
+        print(console_text(paint(f"📥 Inputs: {len(plan.inputs)} selected input(s)", "bold")))
+        print(console_text(paint("🔐 Permissions come from your harness. Use a disposable worktree/container for hard isolation. Partial edits are retained on failure.", "yellow")))
         if plan.inherited_model:
-            print("Warning: model inherited from harness; provider, cost and endpoint are unknown to Project Brain.")
+            print(console_text(paint("⚠️  Warning: model inherited from harness; provider, cost and endpoint are unknown to Project Brain.", "yellow")))
+        if args.show_prompt:
+            print(console_text(paint("Full command and prompt:", "cyan", "bold")))
+            print(console_text(literal_multiline_text(shlex.join(plan.argv))))
         if not args.run:
-            print("Preview only. Use --run and consent/--yes to execute.")
+            print(console_text(paint("👀 Preview only. Nothing has run.", "magenta", "bold")))
+            run_argv = ["pb", "curate", plan.mode, "--run"]
+            for flag, value in (
+                ("--harness", args.harness),
+                ("--model", args.model),
+                ("--provider", args.provider),
+                ("--claude-policy", args.claude_policy),
+                ("--claude-provider", args.claude_provider),
+                ("--claude-endpoint", args.claude_endpoint),
+            ):
+                if value is not None:
+                    run_argv.extend([flag, str(value)])
+            try:
+                current = Path.cwd().resolve()
+            except OSError:
+                current = Path.cwd()
+            if plan.root != current:
+                run_argv.extend(["--root", str(plan.root)])
+            print(console_text(paint("Run: " + literal_text(shlex.join(run_argv)), "green", "bold")))
             return 0
         if not args.yes and not confirm("Run this curation plan?"):
             print("Cancelled.")
