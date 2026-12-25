@@ -41,7 +41,7 @@ After explicit consent, the CLI takes a per-repository exclusive lock at `.proje
 
 A process failure or lint finding can leave partial knowledge edits; the CLI retains those edits and reports the failure. Review or repair them rather than resetting the worktree.
 
-Each run ends with a mini-report showing the number of knowledge files updated, the number of newly added substantive Markdown lines counted as extracted facts (excluding control files and inbox receipts), and suggested next steps such as reviewing the diff, running `pb lint`, and checking `pb status`. The report is informational; it does not prove semantic correctness or acknowledge inputs.
+Each run ends with a mini-report showing the number of knowledge files updated, an estimated number of extracted facts based on newly added substantive Markdown lines (excluding control files and inbox receipts), and suggested next steps such as reviewing the diff, running `pb lint`, and checking `pb status`. The report is informational; it does not prove semantic correctness or acknowledge inputs.
 
 The CLI validates after the harness returns. The CLI prompt tells the harness to draft a cited shelf page for supported facts that are not already on the shelf, report unresolved inputs, and leave the receipts and journal unchanged. A successful inbox run prints the next manual review steps. Check the original evidence and shelf diff before acknowledging a reconciled receipt through the [journal](#inbox-journal-transitions). Lint does not check whether the draft's claims are true. The CLI does not maintain a durable per-source semantic review cursor.
 
