@@ -1281,6 +1281,15 @@ class CurationTests(ProjectCase):
         self.assertIn("🧭 Next steps:", output)
         self.assertIn("pb status", output.rstrip().splitlines()[-1])
 
+    def test_docs_describe_short_preview_show_prompt_and_mini_report(self) -> None:
+        project = Path(__file__).resolve().parents[1]
+        for relative in ("docs/curation.md", "docs/getting-started.md", "docs/security.md"):
+            with self.subTest(path=relative):
+                text = (project / relative).read_text(encoding="utf-8")
+                self.assertIn("--show-prompt", text)
+                self.assertIn("mini-report", text)
+                self.assertIn("preview", text.lower())
+
     def test_empty_inbox_and_changes_no_launch_or_lock(self) -> None:
         for mode in ("inbox", "changes"):
             plan = curation_plan(self.root, mode, Config())
