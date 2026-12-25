@@ -1317,7 +1317,7 @@ class CurationTests(ProjectCase):
         self.assertEqual(code, 1, output)
         self.assertIn("Mini-report", output)
         self.assertIn("Files updated: 1", output)
-        self.assertIn("Facts extracted: about 1 (new lines)", output)
+        self.assertIn("Facts extracted: about 1 (new line)", output)
         self.assertIn("Next steps:", output)
         self.assertIn("Retry when ready: pb curate initial --run", output)
         self.assertIn("pb lint", output)
