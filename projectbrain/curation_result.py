@@ -407,8 +407,34 @@ def _depth(value: object) -> int:
     return deepest
 
 
+def _exceeds_depth(text: str) -> bool:
+    """Report whether JSON container nesting in text exceeds the depth bound."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > MAX_DEPTH:
+                return True
+        elif char in "]}" and depth > 0:
+            depth -= 1
+    return False
+
+
 def _parse(text: str) -> tuple[object | None, str]:
     """Parse the response under fixed bounds."""
+    if _exceeds_depth(text):
+        return None, REASON_DEPTH_EXCEEDED
     try:
         document = json.loads(
             text,

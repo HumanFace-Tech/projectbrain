@@ -367,7 +367,20 @@ class RejectedResultTests(unittest.TestCase):
     def test_a_very_deep_response_is_refused_without_a_crash(self) -> None:
         payload = "[" * 100_000 + "]" * 100_000
         result = validate_curation_result(payload, allowlist())
-        self.assert_rejected(result, REASON_MALFORMED)
+        self.assert_rejected(result, REASON_DEPTH_EXCEEDED)
+
+    def test_a_very_deep_object_response_is_refused_without_a_crash(self) -> None:
+        payload = '{"a": ' * 1_000 + "null" + "}" * 1_000
+        result = validate_curation_result(payload, allowlist())
+        self.assert_rejected(result, REASON_DEPTH_EXCEEDED)
+
+    def test_brackets_inside_content_do_not_count_toward_depth(self) -> None:
+        content = "[" * 100 + "]" * 100
+        result = validate_curation_result(
+            response(proposal(content=content)), allowlist()
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(result.proposals[0].content, content)
 
     def test_excessive_content_is_refused(self) -> None:
         result = validate_curation_result(
