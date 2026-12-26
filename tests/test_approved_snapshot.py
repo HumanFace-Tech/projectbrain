@@ -849,16 +849,17 @@ class TransferTests(SnapshotTestCase):
         outcome = self.capture("docs/notes.md")
         assert outcome.snapshot is not None
         snapshot = outcome.snapshot
+        descriptor = snapshot.fileno()
         argv = [
             sys.executable,
             "-c",
-            "import os,sys; sys.stdout.buffer.write(os.read(3, 65536))",
+            f"import os,sys; sys.stdout.buffer.write(os.read({descriptor}, 65536))",
         ]
         environment = {"PATH": os.environ.get("PATH", "")}
         child = subprocess.run(
             argv,
             env=environment,
-            pass_fds=(snapshot.fileno(),),
+            pass_fds=(descriptor,),
             capture_output=True,
             check=False,
         )
