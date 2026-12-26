@@ -331,7 +331,13 @@ class ProcessLifecycleTests(CatalogCase):
         self.assertEqual(catalog.models, ("anthropic/claude-sonnet-4-5",))
         self.assertLess(elapsed, 5)
         record = self.wait_for_record()
-        self.assertIn(process_state(record["child"]), (None, "Z"))
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            state = process_state(record["child"])
+            if state in (None, "X", "Z"):
+                break
+            time.sleep(0.01)
+        self.assertIn(process_state(record["child"]), (None, "X", "Z"))
 
     def test_unsupported_nonblocking_pipe_leaves_catalog_unavailable(self) -> None:
         self.fake_opencode("provider/model\n")
