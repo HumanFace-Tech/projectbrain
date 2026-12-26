@@ -1,0 +1,23 @@
+version: 1
+checks:
+  tests:
+    image: python:3.13-slim
+    prepare: apt-get update && apt-get install -y --no-install-recommends git && rm
+      -rf /var/lib/apt/lists/*
+    setup: 'python -m venv .venv
+
+      .venv/bin/python -m pip install . pexpect==4.9.0
+
+      '
+    run: "set -eu\nvenv_bin=\"$(pwd)/.venv/bin\"\ntest_home=$(mktemp -d)\ntrap 'rm\
+      \ -rf -- \"$test_home\"' EXIT\nenv -i HOME=\"$test_home\" PATH=\"$venv_bin:/usr/local/bin:/usr/bin:/bin\"\
+      \ LANG=C.UTF-8 \\\n  \"$venv_bin/python\" -m unittest discover -s tests -v\n"
+    timeout: 1200
+protected_paths:
+- docs/design.md
+- brainstorm.md
+requests:
+  egress:
+  - deb.debian.org
+  - files.pythonhosted.org
+  - pypi.org
