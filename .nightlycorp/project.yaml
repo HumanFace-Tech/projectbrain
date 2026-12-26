@@ -1,0 +1,16 @@
+version: 1
+checks:
+  tests:
+    image: python:3.13-slim
+    prepare: apt-get update && apt-get install -y --no-install-recommends git
+    setup: python -m venv .venv && .venv/bin/python -m pip install . pexpect==4.9.0 ruff==0.17.8
+    run: .venv/bin/python -m unittest discover -s tests -v
+    timeout: 900
+protected_paths:
+- docs/design.md
+- brainstorm.md
+requests:
+  egress:
+  - deb.debian.org
+  - files.pythonhosted.org
+  - pypi.org
