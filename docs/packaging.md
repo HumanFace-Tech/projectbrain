@@ -180,7 +180,12 @@ no-ops, and refuses to overwrite a file that differs. See
 For OpenCode, the managed paths include `skills/project-brain/`,
 `commands/curate.md`, `agents/project-brain.md`, and
 `agents/project-brain-curator.md`.
-There is no updater or uninstaller. The refusal behavior is tested with a
+The `pb update` command updates only installations created with
+`uv tool install`, using the `uv-receipt.toml` in the active environment. It
+refuses the PEX artifact and source checkouts, previews the exact
+`uv tool install --force --reinstall` command, and requires confirmation or
+`--yes`. It does not change installed harness profile assets; rerun `pb install`
+to refresh those. There is no uninstaller. The refusal behavior is tested with a
 synthetic profile; replacement and removal instructions below are manual
 operator procedures, not a product rollback guarantee.
 

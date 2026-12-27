@@ -37,6 +37,12 @@ The final command previews the pending capture; it does not call a model or writ
 
 When you're finished, leave the sample directory and remove it.
 
+If Project Brain was installed with `uv tool install`, `pb update` previews and
+runs the matching `uv tool install --force --reinstall` command after
+confirmation (or `--yes`). It refuses source checkouts and the PEX artifact, and
+it does not update installed harness profile assets; rerun `pb install` to
+refresh those.
+
 ## What Project Brain is not
 
 - It is not a replacement for source code, specifications, ADRs, or existing documentation.
