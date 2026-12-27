@@ -74,6 +74,7 @@ from .repository import (
 )
 from .sensitivity_approval import DestinationState
 from .terminal import paint
+from .updater import UPSTREAM_SOURCE, apply_update, update_plan, update_preview
 from .validation import LIMITS, validate
 
 
@@ -92,6 +93,14 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="explicitly back up and replace differing managed asset files",
     )
+    update = commands.add_parser(
+        "update",
+        help="preview and update a uv tool installation from the upstream source",
+    )
+    update.add_argument("--source", default=UPSTREAM_SOURCE,
+                        help="package or Git source passed to uv tool install")
+    update.add_argument("--dry-run", action="store_true")
+    update.add_argument("--yes", action="store_true")
     for command in ("init", "configure", "curate"):
         item = commands.add_parser(command)
         item.add_argument("--harness", choices=SELECTION_HARNESSES)
@@ -358,6 +367,22 @@ def install_command(args: argparse.Namespace) -> int:
         print("OpenCode: /curate. Hermes: /project-brain. Select your model before pb curate initial --run.")
     for line in guidance_lines():
         print(literal_text(line))
+    return 0
+
+
+def update_command(args: argparse.Namespace) -> int:
+    plan = update_plan(args.source)
+    for line in update_preview(plan):
+        print(console_text(line))
+    if args.dry_run:
+        print("Dry run; nothing changed.")
+        return 0
+    if not args.yes and not confirm("Update Project Brain now?"):
+        print("Cancelled.")
+        return 0
+    apply_update(plan)
+    print("Update command completed. Installed harness profile assets are unchanged; "
+          "rerun `pb install` to refresh them.")
     return 0
 
 
@@ -668,6 +693,8 @@ def claude_pre_dispatch_check(
 def execute(args: argparse.Namespace) -> int:
     if args.command == "install":
         return install_command(args)
+    if args.command == "update":
+        return update_command(args)
     root = repository_root(args.root)
     if args.command == "discover":
         config = load_config(root)
